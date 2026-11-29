@@ -136,6 +136,13 @@ void JXLCompressor::configure( const RawTile& rawtile ){
   // is embedded, so the encoder treats it as the authoritative colour description
   info.uses_original_profile  = (this->Q == -1 || (embedICC && !icc.empty())) ? JXL_TRUE : JXL_FALSE;
 
+  // Define the image pixel format
+  JxlDataType sample_type;
+  if( rawtile.bpc == 8 ) sample_type = JXL_TYPE_UINT8;
+  else if( rawtile.bpc == 16 ) sample_type = JXL_TYPE_UINT16;
+  else if( rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT ) sample_type = JXL_TYPE_FLOAT;
+  else throw string( "JXLCompressor :: Unsupported sample type and bit depth. JXL supports 8 and 16 bit integers and 32 bit floating point" );
+
   if( JxlEncoderSetBasicInfo( jxl, &info) != JXL_ENC_SUCCESS ){
     throw string( "JXLCompressor :: JxlEncoderSetBasicInfo() error" );
   }
@@ -152,13 +159,6 @@ void JXLCompressor::configure( const RawTile& rawtile ){
     }
   }
 
-
-  // Define the image pixel format
-  JxlDataType sample_type;
-  if( rawtile.bpc == 8 ) sample_type = JXL_TYPE_UINT8;
-  else if( rawtile.bpc == 16 ) sample_type = JXL_TYPE_UINT16;
-  else if( rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT ) sample_type = JXL_TYPE_FLOAT;
-  else throw string( "JXLCompressor :: Unsupported sample type and bit depth. JXL supports 8 and 16 bit integers and 32 bit floating point" );
 
   this->pixel_format.num_channels = rawtile.channels;
   this->pixel_format.data_type = sample_type;

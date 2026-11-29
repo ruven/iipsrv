@@ -1,6 +1,7 @@
 29/11/2026:
 	- Added 16 bit float (half float) IEEE 754 FP16 support to TPTImage for TIFF input. Data
 	  converted to standard 32 bit float for image processing.
+	- Moved bit depth checks to before JxlEncoderSetBasicInfo() function call in JXLCompressor.
 
 
 24/11/2026:
