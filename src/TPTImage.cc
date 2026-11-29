@@ -72,6 +72,53 @@ static void restoreExifDirectory( TIFF* tiff, uint64_t offset ){
 }
 
 
+// Inline helper function to count leading zero bits in a non-zero 32-bit value
+static inline uint32_t leadingZeros( uint32_t v )
+{
+  uint32_t n = 0;
+  if( v <= 0x0000FFFFu ){ n += 16; v <<= 16; }
+  if( v <= 0x00FFFFFFu ){ n +=  8; v <<=  8; }
+  if( v <= 0x0FFFFFFFu ){ n +=  4; v <<=  4; }
+  if( v <= 0x3FFFFFFFu ){ n +=  2; v <<=  2; }
+  if( v <= 0x7FFFFFFFu ){ n +=  1; }
+  return n;
+}
+
+
+// Convert a single IEEE 754 binary16 16 bit half float to a full 32-bit float.
+// Input is host byte order 16-bit uint16_t. Integer-only implementation to avoid
+// union type punning and dependence on floating point multiply behaviour which
+// can be modified with compiler flags such as --ffast-math
+static inline float halfToFloat( uint16_t h )
+{
+  const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+  const uint32_t exp  = (uint32_t)(h >> 10) & 0x1Fu;
+  const uint32_t mant = (uint32_t)(h & 0x03FFu);
+  uint32_t bits;
+
+  if( exp == 0 ){
+    // Zero or subnormal: normalize the mantissa before rebasing the exponent
+    if( mant == 0 ) bits = sign;
+    else{
+      const uint32_t lz = leadingZeros( mant );
+      bits = sign | ((134u - lz) << 23) | (((mant << (lz - 21u)) & 0x03FFu) << 13);
+    }
+  }
+  else if( exp == 31 ){
+    // Infinity or NaN - preserve the payload
+    bits = sign | 0x7F800000u | (mant << 13);
+  }
+  else{
+    // Normal number - rebias the exponent from 15 to 127
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+
+  float f;
+  memcpy( &f, &bits, sizeof(f) );
+  return f;
+}
+
+
 // Set up error and warning handlers for libtiff
 void TPTImage::setupLogging(){
   TIFFSetErrorHandler( errorHandler );
@@ -112,7 +159,8 @@ void TPTImage::loadImageInfo( int seq, int ang )
 {
   tdir_t current_dir;
   int count = 0;
-  uint16_t colour, samplesperpixel, bitspersample, sampleformat;
+  uint16_t colour, samplesperpixel, bitspersample;
+  uint16_t sampleformat = SAMPLEFORMAT_UINT;
   double *sminvalue = NULL, *smaxvalue = NULL;
   double scale;
   unsigned int tw, th, w, h;
@@ -320,9 +368,9 @@ void TPTImage::loadImageInfo( int seq, int ang )
     if( smaxvalue[i] == 0 ){
       if( bpc <= 8 ) smaxvalue[i] = 255.0;
       else if( bpc == 12 ) smaxvalue[i] = 4095.0;
-      else if( bpc == 16 ) smaxvalue[i] = 65535.0;
+      else if( bpc == 16 && sampleType == SampleType::FIXEDPOINT ) smaxvalue[i] = 65535.0;
       else if( bpc == 32 && sampleType == SampleType::FIXEDPOINT ) smaxvalue[i] = 4294967295.0;
-      else if( bpc == 32 && sampleType == SampleType::FLOATINGPOINT ) smaxvalue[i] = 1.0;  // Set dummy value for float
+      else if( sampleType == SampleType::FLOATINGPOINT ) smaxvalue[i] = 1.0;  // Set dummy value for float
     }
     min.push_back( (float)sminvalue[i] );
     max.push_back( (float)smaxvalue[i] );
@@ -723,6 +771,11 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
     if( length == -1 ){
       throw file_error( "TPTImage :: TIFFReadEncodedTile() failed for " + getFileName( x, y ) );
     }
+    unsigned int ch = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
+    tsize_t min_bytes = (((tsize_t)tw * ch * bpc + 7) / 8) * th;
+    if( length < min_bytes ){
+      throw file_error( "TPTImage :: TIFFReadEncodedTile() read too few bytes for " + getFileName( x, y ) );
+    }
     rawtile.dataLength = (uint32_t) length;
     rawtile.compressionType = ImageEncoding::RAW;
   }
@@ -940,9 +993,33 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
   }
 
 
+  // Convert 16-bit floating point samples to 32 bit floats for output
+  else if( bpc == 16 && sampleType == SampleType::FLOATINGPOINT ){
+
+    // Tile sizes for raw buffer - these are always padded to the full tile size
+    unsigned int ttw = tile_widths[vipsres];
+    unsigned int tth = tile_heights[vipsres];
+    size_t nsamples = (size_t) ttw * tth * rawtile.channels;
+
+    float *buffer = new float[nsamples];
+    const uint16_t *src = (const uint16_t*) rawtile.data;
+
+    for( size_t i = 0; i < nsamples; i++ ){
+      buffer[i] = halfToFloat( src[i] );
+    }
+
+    // Free old data buffer and assign pointer to new data
+    rawtile.deallocate( rawtile.data );
+    rawtile.data = buffer;
+    rawtile.sampleType = SampleType::FLOATINGPOINT;
+    rawtile.bpc = 32;
+    rawtile.capacity = (uint32_t)( nsamples * sizeof(float) );
+    rawtile.dataLength = rawtile.capacity;
+  }
+
+
   // Crop our tile if necessary
   if( tw != tile_widths[vipsres] || th != tile_heights[vipsres] ) rawtile.crop( tw, th );
-
 
   return rawtile;
 

@@ -1,3 +1,8 @@
+29/11/2026:
+	- Added 16 bit float (half float) IEEE 754 FP16 support to TPTImage for TIFF input. Data
+	  converted to standard 32 bit float for image processing.
+
+
 24/11/2026:
 	- Added new sanitize() function to URL.h to strip '../', './' and duplicate slashes from input
 	  paths. Input path strings now bounded to 512 characters in size.
