@@ -1,3 +1,8 @@
+30/11/2026:
+	- Update to OpenJPEGImage.cc to handle subsampled components with different dimensions to
+	  the luminance component and fixed virtual levels calculation to use powers of 2
+
+
 29/11/2026:
 	- Added 16 bit float (half float) IEEE 754 FP16 support to TPTImage for TIFF input. Data
 	  converted to standard 32 bit float for image processing.

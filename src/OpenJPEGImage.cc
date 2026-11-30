@@ -270,8 +270,8 @@ void OpenJPEGImage::loadImageInfo( int seq, int ang )
   for( unsigned int i=0; i<channels; i++ ){
     min.push_back( 0.0 );
     if( bpc > 8 && bpc < 16 ) max.push_back( 1<<bpc );
-    if( bpc == 16 ) max.push_back( 65535.0 );
-    else max.push_back( 255.0 );
+    else if( bpc == 16 )      max.push_back( 65535.0 );
+    else                      max.push_back( 255.0 );
   }
 
   // Indicate that our metadata has been read
@@ -415,7 +415,7 @@ size_t OpenJPEGImage::process( unsigned int res, int layers, int xoffset, int yo
 
   // Calculate number of extra resolutions needed that have not been encoded in the image
   if( res < virtual_levels ){
-    factor = 2 * (virtual_levels - res);
+    factor = 1u << (virtual_levels - res);
     xoffset *= factor;
     yoffset *= factor;
     tw *= factor;
@@ -499,8 +499,29 @@ size_t OpenJPEGImage::process( unsigned int res, int layers, int xoffset, int yo
 
   for( unsigned int j=0; j<th; j+=factor ){
     for( unsigned int i=0; i<tw; i+=factor ){
-      size_t index = tw*j + i;
       for( unsigned int k=0; k<channels; k++ ){
+
+        // Map the reference-grid coordinate to this component's decoded grid and take
+	// into account components that have differing dimensions
+        const opj_image_comp_t& comp = _image->comps[k];
+        if( comp.w == 0 || comp.h == 0 || !comp.data || comp.dx == 0 || comp.dy == 0 ){
+          throw file_error( "OpenJPEG :: Decoded component is empty" );
+        }
+
+        const uint64_t reduce = uint64_t(1) << vipsres;
+        const uint64_t ref_x = (uint64_t)x0 + ((uint64_t)i << vipsres);
+        const uint64_t ref_y = (uint64_t)y0 + ((uint64_t)j << vipsres);
+
+        const uint64_t sample_x = (ref_x / comp.dx) / reduce;
+        const uint64_t sample_y = (ref_y / comp.dy) / reduce;
+        const uint64_t component_x0 = ((uint64_t)comp.x0 + reduce - 1) / reduce;
+        const uint64_t component_y0 = ((uint64_t)comp.y0 + reduce - 1) / reduce;
+
+        const uint64_t ci = sample_x > component_x0 ? sample_x - component_x0 : 0;
+        const uint64_t cj = sample_y > component_y0 ? sample_y - component_y0 : 0;
+        const size_t index = (size_t)( std::min(cj, (uint64_t)comp.h - 1) * comp.w +
+				       std::min(ci, (uint64_t)comp.w - 1) );
+
         // Handle 16 and 8 bit output data:
 	// OpenJPEG's output data is 32 bit unsigned int, so just mask of the bottom 2 bytes
 	// for 16 bit output or bottom 1 byte for 8 bit
