@@ -86,6 +86,10 @@ unsigned int AVIFCompressor::Finish( unsigned char* output ){
 /// Compress a single tile of data
 unsigned int AVIFCompressor::Compress( RawTile& rawtile ){
 
+  if( !supportsBitDepth( rawtile.bpc, rawtile.sampleType ) ){
+    throw string( "AVIFCompressor :: Unsupported sample type and bit depth. AVIF supports 8 and 12 bit fixed point (16 bit is encoded as 12 bit)" );
+  }
+
   avifResult OK;
   avifRWData output = AVIF_DATA_EMPTY;
 

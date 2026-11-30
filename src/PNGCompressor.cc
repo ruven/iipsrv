@@ -97,6 +97,10 @@ static void png_warning_fn( png_structp png_ptr, png_const_charp msg ){
 void PNGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip_height )
 {
 
+  if( !supportsBitDepth( rawtile.bpc, rawtile.sampleType ) ){
+    throw string( "PNGCompressor :: Unsupported sample type and bit depth. PNG supports only 8 and 16 bit fixed point" );
+  }
+
   // Set up the correct width and height for this particular tile
   width = rawtile.width;
   height = rawtile.height;
@@ -228,6 +232,10 @@ unsigned int PNGCompressor::Finish( unsigned char *output )
 
 unsigned int PNGCompressor::Compress( RawTile& rawtile )
 {
+
+  if( !supportsBitDepth( rawtile.bpc, rawtile.sampleType ) ){
+    throw string( "PNGCompressor :: Unsupported sample type and bit depth. PNG supports only 8 and 16 bit fixed point" );
+  }
 
   // Make sure we only try to compress images with 1 or 3 channels plus alpha channels
   if( !( (rawtile.channels==1) || (rawtile.channels==2) || (rawtile.channels==3) || (rawtile.channels==4) ) ){

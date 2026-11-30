@@ -1,6 +1,7 @@
 30/11/2026:
 	- Update to OpenJPEGImage.cc to handle subsampled components with different dimensions to
-	  the luminance component and fixed virtual levels calculation to use powers of 2
+	  the luminance component and fixed virtual levels calculation to use powers of 2.
+	- Added verification for supported bit depths to AVIFCompressor and PNGCompressor classes.
 
 
 29/11/2026:
