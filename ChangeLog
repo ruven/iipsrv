@@ -1,3 +1,7 @@
+02/12/2026:
+	- Apply correct min/max to intermediate bit depths in TPTImage and OpenJPEGImage
+
+
 30/11/2026:
 	- Update to OpenJPEGImage.cc to handle subsampled components with different dimensions to
 	  the luminance component and fixed virtual levels calculation to use powers of 2.

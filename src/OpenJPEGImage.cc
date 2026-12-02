@@ -266,12 +266,11 @@ void OpenJPEGImage::loadImageInfo( int seq, int ang )
   // For bilevel images, force channels to 1 as we sometimes come across such images which claim 3 channels
   if( bpc == 1 ) channels = 1;
 
-  // Get the max and min values for our data type
+  // Set the max and min values for our data type
   for( unsigned int i=0; i<channels; i++ ){
     min.push_back( 0.0 );
-    if( bpc > 8 && bpc < 16 ) max.push_back( 1<<bpc );
-    else if( bpc == 16 )      max.push_back( 65535.0 );
-    else                      max.push_back( 255.0 );
+    if( bpc > 8 && bpc <= 16 ) max.push_back( 65535.0 );
+    else                       max.push_back( 255.0 );
   }
 
   // Indicate that our metadata has been read

@@ -364,11 +364,11 @@ void TPTImage::loadImageInfo( int seq, int ang )
   max.clear();
 
   for( unsigned int i=0; i<channels; i++ ){
-    // Set our max to the full bit range if max not set in header
+    // Set our max to the full bit range if max not set in header. Take into account that bpc < 8 are
+    // converted to 8 bit and bpc between 9 and 16 are converted to 16 bit
     if( smaxvalue[i] == 0 ){
       if( bpc <= 8 ) smaxvalue[i] = 255.0;
-      else if( bpc == 12 ) smaxvalue[i] = 4095.0;
-      else if( bpc == 16 && sampleType == SampleType::FIXEDPOINT ) smaxvalue[i] = 65535.0;
+      else if( bpc > 8 && bpc <= 16 && sampleType == SampleType::FIXEDPOINT ) smaxvalue[i] = 65535.0;
       else if( bpc == 32 && sampleType == SampleType::FIXEDPOINT ) smaxvalue[i] = 4294967295.0;
       else if( sampleType == SampleType::FLOATINGPOINT ) smaxvalue[i] = 1.0;  // Set dummy value for float
     }
