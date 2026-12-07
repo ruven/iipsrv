@@ -957,8 +957,7 @@ namespace resample {
 			    unsigned int resampled_height, int support,
 			    KernelFn kernel){
 
-      if( !in.data ) return;
-      if( in.channels == 0 || in.width == 0 || in.height == 0 ) return;
+      if( !in.valid() ) return;
       if( resampled_width == 0 || resampled_height == 0 ) return;
       if( in.width == resampled_width && in.height == resampled_height ) return;
       if( !weight_table_sizes_valid(resampled_width, in.width, support) ||
@@ -1183,8 +1182,7 @@ namespace resample {
 
   void resize_bilinear(RawTile& in, unsigned int resampled_width,
 		       unsigned int resampled_height){
-    if( !in.data ) return;
-    if( in.channels == 0 || in.width == 0 || in.height == 0 ) return;
+    if( !in.valid() ) return;
     if( resampled_width == 0 || resampled_height == 0 ) return;
     if( in.width == resampled_width && in.height == resampled_height ) return;
 
@@ -1205,8 +1203,7 @@ namespace resample {
 
   void resize_nearest(RawTile& in, unsigned int resampled_width,
 		      unsigned int resampled_height){
-    if( !in.data ) return;
-    if( in.channels == 0 || in.width == 0 || in.height == 0 ) return;
+    if( !in.valid() ) return;
     if( resampled_width == 0 || resampled_height == 0 ) return;
     if( in.width == resampled_width && in.height == resampled_height ) return;
 

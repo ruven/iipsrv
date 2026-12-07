@@ -24,6 +24,7 @@
 
 
 #include <cstddef>
+#include <cmath>
 #include <vector>
 
 #include "Transforms.h"
@@ -78,8 +79,10 @@ class View{
   bool equalization;                          ///< Whether to perform histogram equalization
   bool pca;                                   ///< Whether to perform principal component analysis
   bool decorrelation;                         ///< Whether to perform a decorrelation stretch
-
   bool minmax;                                ///< Whether to perform contrast stretching using user-defined min/max
+  unsigned int bpc;                           ///< Requested output bits per channel
+  SampleType sample_type;                     ///< Output sample type (fixed point or floating point)
+
 
 
   /// Constructor
@@ -106,6 +109,8 @@ class View{
     pca = false;
     decorrelation = false;
     minmax = false;
+    bpc = 8;
+    sample_type = SampleType::FIXEDPOINT;
   };
 
 
@@ -278,7 +283,12 @@ class View{
 
   /// Set rotation
   /** @param r angle of rotation in degrees */
-  void setRotation( float r ){ rotation = r; };
+  void setRotation( float r ){
+    if( !std::isfinite( r ) ) return;
+    r = std::fmod( r, 360.0f );
+    if( r < 0.0f ) r += 360.0f;
+    rotation = r;
+  };
 
   /// Get rotation
   /** @return requested rotation angle in degrees */

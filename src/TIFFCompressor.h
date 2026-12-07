@@ -55,7 +55,7 @@ class TIFFCompressor: public Compressor {
 
   /// TIFF compression type
   uint16_t compression;
-  
+
   /// Write metadata
   void writeMetadata() override;
 
@@ -89,7 +89,6 @@ class TIFFCompressor: public Compressor {
     if( compression == 2 && Q > 9 ) Q = 9;
     else if( compression == 5 && Q > 19 ) Q = 19;
   };
-
 
 
   /// Set compression type: 0: None, 1: LZW, 2: Deflate, 3: JPEG, 4: WebP, 5: ZStandard
@@ -147,7 +146,6 @@ class TIFFCompressor: public Compressor {
   unsigned int CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ) override;
 
 
-
   /// Finish the strip based compression and free memory
   /** @param output Output buffer
       @return size of output generated
@@ -182,9 +180,9 @@ class TIFFCompressor: public Compressor {
     if( compression == COMPRESSION_JPEG || compression == COMPRESSION_WEBP ){
       return type == SampleType::FIXEDPOINT && bpc == 8;
     }
-    // Other compression types can handle 8, 16 and 32 bit fixed point or 32 bit floating point data
+    // Other compression types can handle 8, 16 and 32 bit fixed point or 16 and 32 bit floating point data
     return ( type == SampleType::FIXEDPOINT && ( bpc == 8 || bpc == 16 || bpc == 32 ) ) ||
-           ( type == SampleType::FLOATINGPOINT && bpc == 32 );
+           ( type == SampleType::FLOATINGPOINT && ( bpc == 16 || bpc == 32 ) );
   }
 
 

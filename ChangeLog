@@ -1,3 +1,17 @@
+07/12/2026:
+	- Added arbitrary output bit depth support. Now possible to request 8/16/32 bit output via
+	  IIP BPC command. For example BPC=16 outputs 16 bit data, BPC=32F 32 bit floating point.
+	  Output depends on requested output format: 8 bit by default. Bit depth requests for
+	  IIIF possible through :16/:32/:16F/:32F suffixes. For example: /color.png:16.
+	- 16 bit half-float also supported for TIFF and JPEG-XL output via "16F".
+	- New Statistics.h include with 12 bit Histogram implementation for histogram / equalize /
+	  binary / threshold functions with CDF interpolation so 16/32 bit output is not limited to
+	  256 levels. Note that fixed point samples are binned on the raw full-range scale, so a
+	  fixed source with non-full-range min/max metadata (TIFF SMin/SMax) that is normalized may
+	  read past the last deposited histogram bin, collapsing highlights toward white. 8-bit,
+	  metadata-less and unprocessed paths unaffected.
+
+
 02/12/2026:
 	- Apply correct min/max to intermediate bit depths in TPTImage and OpenJPEGImage
 

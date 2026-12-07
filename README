@@ -21,10 +21,11 @@ FEATURES
 * Fast lightweight C++ server
 * High performance with inbuilt configurable cache
 * Support for extremely large images: tera-pixel and multi gigapixel support
-* TIFF, JPEG2000 and JPEG input support
-* JPEG, PNG, WebP, AVIF, JPEG-XL and TIFF output support: export of whole or regions of images at any size
-* Supports IIP, Zoomify, DeepZoom and IIIF API's
-* 1, 2, 4, 6, 8, 10, 12, 14, 16 and 32 bit input image support including 32 bit floating point support
+* Input image format support: TIFF, JPEG2000 and JPEG
+* Input bit depth support: 1, 2, 4, 6, 8, 10, 12, 14, 16 and 32 bit including both 16 and 32 bit floating point
+* Output image format support: JPEG, PNG, WebP, AVIF, JPEG-XL and TIFF: export of whole or regions of images at any size
+* Output bit depth support: 8, 16 and 32 bit output image support including 16 and 32 bit floating point with JPEG-XL and TIFF
+* Supports IIP, IIIF, DeepZoom and Zoomify API's
 * CIELAB support with automatic CIELAB->sRGB color space conversion
 * Multispectral and hyperspectral image support
 * Support for XMP and EXIF metadata and ICC profiles
@@ -122,7 +123,7 @@ Make these available to Visual Studio:
 
     .\vcpkg.exe integrate install
     
-Now open the provided iipsrv project with Visual Studio and build. See https://iipimage.sourceforge.io/documentation/server/windows for full details.
+Now open the provided iipsrv project with Visual Studio and build. See https://iipimage.sourceforge.io/documentation/server/windows/ for full details.
 
 
 
@@ -147,9 +148,8 @@ Both the command line / process manager and system startup script options will s
 Most HTTP web servers are FCGI-compatible and are able to connect to a running iipsrv instance. The following web servers have been successfully tested with iipsrv:
 - [Apache](https://httpd.apache.org)
 - [Lighttpd](https://www.lighttpd.net)
-- [IIS](https://www.iis.net)
 - [NginX](https://nginx.org)
-- [MyServer](http://www.myserverproject.net)
+- [IIS](https://www.iis.net)
 - Java Application Servers (Tomcat, JBoss)
 
 Apache, Lighttpd and IIS can additionally start and manage the iipsrv process.
@@ -487,13 +487,13 @@ IMAGES
 ------
 
 ### Image Input Formats
-Input images must be in either tiled multi-resolution (pyramid) TIFF format, in JPEG2000 or in JPEG format. See https://iipimage.sourceforge.io/documentation/images for details on how to create appropriate images.
+Input images must be in either tiled multi-resolution (pyramid) TIFF format, in JPEG2000 or in JPEG format. iipsrv supports all bit depths supported by these formats. See https://iipimage.sourceforge.io/documentation/images/ for details on how to create appropriate images.
 
 ### Image Input Paths
-The images paths given to the server via the FIF command for the IIP API or in the IIIF, Deepzoom or Zoomify  requests must be absolute paths on the server machine (eg. FIF=/images/test.tif) and not paths relative to the web server document root location. Images do not, therefore, need to be directly accessible through the web server. The FILESYSTEM_PREFIX configuration parameter can be used to avoid overly long image paths. Make sure the iipsrv process owner is able to access and read the images!
+The images paths given to the server via the FIF command for the IIP API or in the IIIF, Deepzoom or Zoomify requests must be absolute paths on the server machine (eg. FIF=/images/test.tif) and not paths relative to the web server document root location. Images do not, therefore, need to be directly accessible through the web server. The FILESYSTEM_PREFIX configuration parameter can be used to avoid overly long image paths. Make sure the iipsrv process owner is able to access and read the images!
 
 ### Output Images
-iipsrv can transcode input images in TIFF, JPEG2000 or JPEG to JPEG, PNG, WebP, AVIF or TIFF format. See the API documentation for details on how to use iipsrv: https://iipimage.sourceforge.io/documentation/protocol
+iipsrv can transcode input images in TIFF, JPEG2000 or JPEG format to JPEG, PNG, WebP, AVIF, JPEG-XL or TIFF format. See the API documentation for details on how to use iipsrv: https://iipimage.sourceforge.io/documentation/protocol/
 
 
 

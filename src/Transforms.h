@@ -24,6 +24,7 @@
 
 #include <vector>
 #include "RawTile.h"
+#include "Statistics.h"
 
 
 // Define round() function for older MSVC compilers
@@ -100,16 +101,25 @@ struct Transform {
   void sRGB2LAB( RawTile& in );
 
 
-  /// Fast efficient scaling from higher fixed point bit depths to 8 bit
-  /** @param in tile data to be converted */
-  void scale_to_8bit( RawTile& in );
-
-
-  /// Function to apply a contrast adjustment and clip to 8 bit
-  /** @param in tile data to be adjusted
-      @param c contrast value
+  /// Fast efficient scaling between bit depths and sample types
+  /** Fixed point data is scaled across the full range of the target depth.
+      Floating point input is assumed to be normalized to [0,1] and floating
+      point output is scaled to [0,1] from the full source range.
+      @param in tile data to be converted
+      @param bpc target bits per channel (8, 16 or 32)
+      @param sampleType target sample type (fixed or floating point)
   */
-  void contrast( RawTile& in, float c );
+  void scale_to_bpc( RawTile& in, unsigned int bpc, SampleType sampleType = SampleType::FIXEDPOINT );
+
+
+  /// Function to apply a contrast adjustment and quantize to the target bit depth
+  /** @param in normalized floating point tile data to be adjusted
+      @param c contrast value
+      @param bpc target bits per channel (8, 16 or 32)
+      @param sample_type target sample type (FIXEDPOINT or FLOATINGPOINT)
+  */
+  void contrast_and_quantize( RawTile& in, float c, unsigned int bpc,
+                              SampleType sample_type = SampleType::FIXEDPOINT );
 
 
   /// Apply a gamma correction (exponential transform)
@@ -203,30 +213,30 @@ struct Transform {
   /** @param in input image
       @param max max image values for each channel
       @param min min image values for each channel
-      @return vector containing histogram (single histogram for all channels)
+      @return image histogram (single histogram for all channels)
   */
-  std::vector<unsigned int> histogram( RawTile& in, const std::vector<float>& max, const std::vector<float>& min );
+  Histogram histogram( const RawTile& in, const std::vector<float>& max, const std::vector<float>& min );
 
 
   /// Calculate threshold for binary (bi-level) segmentation
   /** @param histogram image histogram
-      @return threshold
+      @return normalized threshold in the range 0-1
   */
-  unsigned char threshold( std::vector<unsigned int>& histogram );
+  float threshold( const Histogram& histogram );
 
 
   /// Create binary (bi-level) image
   /** @param in input image
-      @param threshold threshold for binary image segmentation
+      @param threshold normalized threshold in the range 0-1
   */
-  void binary( RawTile& in, unsigned char threshold );
+  void binary( RawTile& in, float threshold );
 
 
   /// Apply histogram equalization to an image
   /** @param in input image
       @param histogram image histogram
   */
-  void equalize( RawTile& in, std::vector<unsigned int>& histogram );
+  void equalize( RawTile& in, const Histogram& histogram );
 
 
   /// Apply convolution

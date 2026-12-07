@@ -48,22 +48,17 @@ void CVT::send( Session* session ){
 
 
   // Set up our output format handler
-  Compressor *compressor = NULL;
-  if( session->view->output_format == ImageEncoding::JPEG ) compressor = session->jpeg;
-  else if( session->view->output_format == ImageEncoding::TIFF ) compressor = session->tiff;
-#ifdef HAVE_PNG
-  else if( session->view->output_format == ImageEncoding::PNG ) compressor = session->png;
-#endif
-#ifdef HAVE_WEBP
-  else if( session->view->output_format == ImageEncoding::WEBP ) compressor = session->webp;
-#endif
-#ifdef HAVE_AVIF
-  else if( session->view->output_format == ImageEncoding::AVIF ) compressor = session->avif;
-#endif
-#ifdef HAVE_JXL
-  else if( session->view->output_format == ImageEncoding::JXL ) compressor = session->jxl;
-#endif
-  else return;
+  Compressor *compressor = session->getCompressor();
+
+  // Determine best supported bit depth and sample type for requested depth and type
+  unsigned int bpc = session->view->bpc;
+  SampleType sample_type = session->view->sample_type;
+  compressor->closestSupportedBitDepth( &bpc, &sample_type );
+  if( session->view->bpc != bpc || session->view->sample_type != sample_type ){
+    if( session->loglevel >= 3 ){
+      *(session->logfile) << "CVT :: Clamping output format to " << bpc << " bit "<< (sample_type==SampleType::FLOATINGPOINT ? "floating point" : "integer") << endl;
+    }
+  }
 
 
   // Reload info in case we are dealing with a sequence
@@ -299,51 +294,15 @@ void CVT::send( Session* session ){
     // Change our image max and min if we have asked for a contrast stretch
     if( session->view->contrast == -1 && !(*session->image)->histogram.empty() ){
 
-      const vector<unsigned int>& hist = (*session->image)->histogram;
-
-      // Exact pixel count from the smallest image in pyramid
-      uint32_t pixels = (*session->image)->image_widths[num_res-1] * (*session->image)->image_heights[num_res-1];
-
-      // Clip is expressed as a percentile: 100.0 for unclipped full range, 98.0 for 2% clipping etc. Calculate number of pixels to clip
-      // Note we divide by 200 as clipping is from both top and bottom
-      uint32_t clip_count = (uint32_t)( (float)pixels * ( (100.0 - session->view->clip) / 200.0 ) );
-
-      // Find lower bound
-      unsigned int n0 = 0;
-      uint32_t accum = 0;
-      while( n0 < hist.size() - 1 && accum + hist[n0] < clip_count ){
-	accum += hist[n0++];
-      }
-
-      // Find upper bound
-      unsigned int n1 = hist.size() - 1;
-      accum = 0;
-      while( n1 > n0 && accum + hist[n1] < clip_count ){
-	accum += hist[n1--];
-      }
-
-      // Safeguard against completely flat/uniform images
-      if( n1 <= n0 ){
-	n0 = 0;
-	n1 = hist.size() - 1;
-      }
-
-      // Histogram has been calculated using 8 bits, so scale up to native bit depth
-      if( complete_image.bpc > 8 && complete_image.sampleType == SampleType::FIXEDPOINT ){
-	uint64_t scale = ((1ULL << complete_image.bpc) - 1) / 255;
-	n0 = (unsigned int)(n0 * scale);
-	n1 = (unsigned int)(n1 * scale);
-      }
-
-      min.assign( complete_image.channels, (float)n0 );
-      max.assign( complete_image.channels, (float)n1 );
+      const pair<unsigned int,unsigned int> range =
+	(*session->image)->histogram.percentileStretch( session->view->clip, complete_image.sampleType == SampleType::FIXEDPOINT,
+							complete_image.bpc, complete_image.channels, min, max );
 
       // Reset our contrast
       session->view->contrast = 1.0;
 
       if( session->loglevel >= 4 ){
-	*(session->logfile) << "CVT :: Applying contrast stretch for image range of "
-			    << n0 << " - " << n1 << endl;
+	*(session->logfile) << "CVT :: Applying contrast stretch for image range of " << range.first << " - " << range.second << endl;
       }
     }
 
@@ -454,24 +413,25 @@ void CVT::send( Session* session ){
     }
 
 
-    // Apply any contrast adjustments and scale to 8 bit quantization
+    // Apply any contrast adjustments and scale to the requested bit depth
     {
       if( session->loglevel >= 5 ) function_timer.start();
-      session->processor->contrast( complete_image, session->view->contrast );
+      session->processor->contrast_and_quantize( complete_image, session->view->contrast, (sample_type == SampleType::FLOATINGPOINT ? 32 : bpc), sample_type );
       if( session->loglevel >= 5 ){
 	*(session->logfile) << "CVT :: Applying contrast of " << session->view->contrast
-			    << " and converting to 8bit in " << function_timer.getTime() << " microseconds" << endl;
+			    << " and converting to " << bpc << " bit in "
+			    << function_timer.getTime() << " microseconds" << endl;
       }
     }
   }
 
-  // If no image processing is being done, but we have a 32 or 16 bit fixed point image, do a fast rescale to 8 bit
-  else if( complete_image.bpc > 8 ){
+  // If no image processing is being done, do a fast rescale to the requested bit depth
+  else if( complete_image.bpc != (sample_type == SampleType::FLOATINGPOINT ? 32 : bpc) || complete_image.sampleType != sample_type ){
     if( session->loglevel >= 5 ){
-      *(session->logfile) << "CVT :: Scaling from " << complete_image.bpc << " to 8 bits per channel in ";
+      *(session->logfile) << "CVT :: Scaling from " << complete_image.bpc << " to " << bpc << " bits per channel in ";
       function_timer.start();
     }
-    session->processor->scale_to_8bit( complete_image );
+    session->processor->scale_to_bpc( complete_image, (sample_type == SampleType::FLOATINGPOINT ? 32 : bpc), sample_type );
     if( session->loglevel >= 5 ) *(session->logfile) << function_timer.getTime() << " microseconds" << endl;
   }
 
@@ -549,13 +509,13 @@ void CVT::send( Session* session ){
     if( session->loglevel >= 5 ) function_timer.start();
 
     // Calculate threshold from histogram
-    unsigned char threshold = session->processor->threshold( (*session->image)->histogram );
+    float threshold = session->processor->threshold( (*session->image)->histogram );
 
     // Apply threshold to create binary (bi-level) image
     session->processor->binary( complete_image, threshold );
 
     if( session->loglevel >= 5 ){
-      *(session->logfile) << "CVT :: Converting to binary with threshold " << (unsigned int) threshold
+      *(session->logfile) << "CVT :: Converting to binary with threshold " << threshold
                           << " in " << function_timer.getTime() << " microseconds" << endl;
     }
   }
@@ -620,7 +580,8 @@ void CVT::send( Session* session ){
 
     // Use a watermark block size of 2x the tile size of the image
     session->watermark->apply( complete_image.data, complete_image.width, complete_image.height,
-			       complete_image.channels, complete_image.bpc, (tw>th ? tw : th)*2 );
+			       complete_image.channels, complete_image.bpc, (tw>th ? tw : th)*2,
+			       complete_image.sampleType == SampleType::FLOATINGPOINT );
 
     if( session->loglevel >= 5 ) *(session->logfile) << "CVT :: Watermark applied in " << function_timer.getTime()
 						     << " microseconds" << endl;
@@ -681,10 +642,14 @@ void CVT::send( Session* session ){
   }
 
 
+  // Set the requested clamped bit depth for the encoder
+  compressor->setBitDepth( bpc );
+
   // Initialise our output compression object
   compressor->InitCompression( complete_image, resampled_height );
 
 
+  // Get compressed header size
   len = compressor->getHeaderSize();
 
   if( session->out->putStr( (const char*) compressor->getHeader(), len ) != len ){
@@ -708,6 +673,7 @@ void CVT::send( Session* session ){
   unsigned int strip_height = 128;
   unsigned int channels = complete_image.channels;
 
+
   // AVIF and WebP compress the whole image in InitCompression() and triplicate
   // monochrome data to 3 channels on their private copy, so the caller's tile
   // still reports 1 channel while the streamed chunks hold 3-channel data.
@@ -717,13 +683,15 @@ void CVT::send( Session* session ){
   if( channels == 1 && (encoding == ImageEncoding::AVIF || encoding == ImageEncoding::WEBP) ) channels = 3;
 
   // Allocate buffer for a single strip
-  unsigned char* output = new unsigned char[(uint64_t) resampled_width*channels*strip_height+65536];
+  unsigned int bytes_per_sample = (complete_image.bpc + 7) / 8;
+  unsigned char* output = new unsigned char[(uint64_t) complete_image.width*channels*strip_height*bytes_per_sample+65536];
+
   int strips = (resampled_height/strip_height) + (resampled_height%strip_height == 0 ? 0 : 1);
 
   for( int n=0; n<strips; n++ ){
 
     // Get the starting index for this strip of data
-    unsigned char* input = &((unsigned char*)complete_image.data)[(uint64_t) n*strip_height*resampled_width*channels];
+    unsigned char* input = &((unsigned char*)complete_image.data)[(uint64_t) n*strip_height*complete_image.width*channels*bytes_per_sample];
 
     // The last strip may have a different height
     if( (n==strips-1) && (resampled_height%strip_height!=0) ) strip_height = resampled_height % strip_height;

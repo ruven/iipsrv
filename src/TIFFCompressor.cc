@@ -1,5 +1,5 @@
 /*  IIP TIFF Compressor Class:
-    Handles 8, 16 or 32 bit data, alpha channels, ICC profiles and XMP metadata
+    Handles 8, 16 or 32 bit unsigned integer, 16 and 32 bit floating point, alpha channels, ICC profiles and XMP metadata
 
     Copyright (C) 2024-2026 Ruven Pillay
 
@@ -21,6 +21,8 @@
 
 #include "TIFFCompressor.h"
 #include "EXIF.h"
+
+#include <limits>
 
 
 using namespace std;
@@ -100,6 +102,55 @@ extern "C" {
 
 
 
+namespace {
+
+  // Convert a 32 bit float to an IEEE 754 binary16 (half precision) bit pattern
+  static uint16_t floatToHalf( float v ){
+
+    uint32_t bits;
+    memcpy( &bits, &v, sizeof(bits) );
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exp = (int)( (bits >> 23) & 0xFFu ) - 112;   // float bias 127 -> half bias 15
+    uint32_t mant = bits & 0x7FFFFFu;
+
+    if( exp >= 31 ){
+      // Overflow to +/-Infinity for finite float32 values (|v| >= 65536.0).
+      // Only a true float32 Inf/NaN has exp == 143 (exponent field 0xFF):
+      // preserve those instead of mapping finite values onto quiet NaN.
+      if( exp == 143 ) return (uint16_t)( sign | 0x7C00u | (mant ? 0x0200u : 0u) );  // Inf or NaN
+      return (uint16_t)( sign | 0x7C00u );                                           // overflow to Inf
+    }
+    if( exp <= 0 ){
+      if( exp < -10 ) return (uint16_t) sign;              // underflow to zero
+      mant |= 0x800000u;
+      const unsigned int shift = (unsigned int)( 14 - exp );
+      uint32_t h = mant >> shift;
+      if( (mant >> (shift-1)) & 1u ) ++h;                  // round to nearest
+      return (uint16_t)( sign | h );
+    }
+
+    uint32_t h = ((uint32_t)exp << 10) | (mant >> 13);
+    if( (mant >> 12) & 1u ) ++h;                           // round to nearest
+    return (uint16_t)( sign | h );
+  }
+
+
+  // Convert float32 samples to binary16 in place. Safe, as each 16 bit result
+  // is written no further than half way into its 32 bit source sample: reading
+  // bytes [4i, 4i+4) and writing [2i, 2i+2) for sample i means the source of a
+  // later sample is never overwritten. No additional memory used
+  static void convertToHalfInPlace( float* data, size_t count ){
+    unsigned char* out = (unsigned char*) data;
+    for( size_t i=0; i<count; ++i ){
+      const uint16_t h = floatToHalf( data[i] );
+      memcpy( &out[2*i], &h, sizeof(h) );
+    }
+  }
+
+} // namespace
+
+
+
 void TIFFCompressor::configure( const RawTile &rawtile )
 {
   // Must stay first: exif::write() ends with TIFFCreateDirectory(), which
@@ -110,7 +161,7 @@ void TIFFCompressor::configure( const RawTile &rawtile )
   TIFFSetField( tiff, TIFFTAG_IMAGEWIDTH, rawtile.width );              // width of the image
   TIFFSetField( tiff, TIFFTAG_IMAGELENGTH, rawtile.height );            // height of the image
   TIFFSetField( tiff, TIFFTAG_SAMPLESPERPIXEL, rawtile.channels );      // number of channels per pixel
-  TIFFSetField( tiff, TIFFTAG_BITSPERSAMPLE, (uint16_t) rawtile.bpc );  // bits per channel
+  TIFFSetField( tiff, TIFFTAG_BITSPERSAMPLE, (uint16_t)( bpc ? bpc : rawtile.bpc ) );  // bits per channel
   TIFFSetField( tiff, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT );       // origin of the image.
 
   // Set photometric interpretation. For color images, specify RGB
@@ -165,8 +216,11 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
   dest.current = 0;
   dest.end = 0;
 
-  // Calculate buffer size necessary - add 4K for TIFF and metadata overhead
-  dest.capacity = (rawtile.width * strip_height * rawtile.channels * (rawtile.bpc/8)) + icc.size() + xmp.size() + exif.size() + 4096;
+  // Calculate buffer size necessary - add 4K for TIFF and metadata overhead.
+  // Use 64 bit arithmetic as the raw image size can exceed 4GB. Sample size
+  // is the encoded depth (the bpc override, or the tile's depth if unset).
+  const uint64_t row_bytes = (uint64_t) rawtile.width * rawtile.channels * ((bpc ? bpc : rawtile.bpc) / 8);
+  dest.capacity = (toff_t)( row_bytes * strip_height ) + icc.size() + xmp.size() + exif.size() + 4096;
 
   // Initialize our buffer
   dest.buffer = (unsigned char*) malloc( dest.capacity );
@@ -185,6 +239,15 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
   // Setup encoding configuration
   configure( rawtile );
 
+  // Convert 32 bit float samples to half precision in place:
+  // bpc holds the encoded depth override (16 for 16 bit float output) and
+  // the in-place conversion resizes the caller's sample buffer to 16 bits,
+  // so all strip offsets below are in units of the encoded sample size.
+  if( bpc == 16 && rawtile.sampleType == SampleType::FLOATINGPOINT ){
+    const size_t samples = (size_t) rawtile.width * rawtile.height * rawtile.channels;
+    convertToHalfInPlace( (float*) rawtile.data, samples );
+  }
+
   // Encode as strips - multiply default (which aims for 8kB strips) by 64 for 512kB strips
   uint32_t strip_size = TIFFDefaultStripSize( tiff, 0 ) * 64;
 
@@ -193,14 +256,14 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
 
   // Calculate number strips and number of bytes per strip
   tstrip_t nstrips = (tstrip_t)( (rawtile.height / strip_size) + ( (rawtile.height%strip_size==0) ? 0 : 1 ) );
-  uint32_t nbytes = rawtile.width * rawtile.channels * (rawtile.bpc/8) * strip_size;
+  const uint64_t total_bytes = row_bytes * rawtile.height;
 
   // Write entire TIFF file as TIFF "strips"
   size_t index = 0;
   for( tstrip_t n=0; n<nstrips; n++ ){
 
     // Final strip may contain fewer bytes
-    if( n == nstrips-1 ) nbytes = rawtile.dataLength - index;
+    const size_t nbytes = ( n == nstrips-1 ) ? (size_t)( total_bytes - index ) : (size_t)( row_bytes * strip_size );
 
     // Make sure we don't run beyond our buffer size
     if( index + nbytes > dest.capacity ){
@@ -209,7 +272,7 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
       throw string( "TIFFCompressor :: Insufficient memory allocated to buffer for TIFFWriteEncodedStrip()" );
     }
 
-    if( TIFFWriteEncodedStrip( tiff, n, (tdata_t) &((unsigned char*)rawtile.data)[index], nbytes ) != nbytes ){
+    if( TIFFWriteEncodedStrip( tiff, n, (tdata_t) &((unsigned char*)rawtile.data)[index], (tmsize_t) nbytes ) != (tmsize_t) nbytes ){
       TIFFClose( tiff );
       free( dest.buffer );  // Free our memory buffer
       throw string( "TIFFCompressor :: TIFFWriteEncodedStrip() error" );
@@ -271,8 +334,11 @@ unsigned int TIFFCompressor::Compress( RawTile& rawtile )
   dest.current = 0;
   dest.end = 0;
 
-  // Calculate buffer size necessary - add 1K for TIFF and metadata overhead
-  dest.capacity = (rawtile.width * rawtile.height * rawtile.channels * (rawtile.bpc/8)) + icc.size() + xmp.size() + exif.size() + 1024;
+  // Calculate buffer size necessary - add 1K for TIFF and metadata overhead.
+  // Use 64 bit arithmetic as the raw image size can exceed 4GB. Sample size
+  // is the encoded depth (the bpc override, or the tile's depth if unset).
+  const uint64_t data_bytes = (uint64_t) rawtile.width * rawtile.height * rawtile.channels * ((bpc ? bpc : rawtile.bpc) / 8);
+  dest.capacity = (toff_t) data_bytes + icc.size() + xmp.size() + exif.size() + 1024;
 
   // Initialize our tile buffer
   dest.buffer = (unsigned char*) malloc( dest.capacity );
@@ -294,20 +360,33 @@ unsigned int TIFFCompressor::Compress( RawTile& rawtile )
   // In compress() function we encode in a single pass (strip)
   TIFFSetField( tiff, TIFFTAG_ROWSPERSTRIP, rawtile.height );
 
-  // Number of pixels to write
-  uint32_t len = rawtile.width * rawtile.height * rawtile.channels * (rawtile.bpc/8);
+  // Convert 32 bit float samples to half precision in place:
+  // bpc holds the encoded depth override (16 for 16 bit float output). The
+  // in-place conversion resizes the sample buffer to 16 bits, so the strip
+  // is written from rawtile.data at half the samples' byte size.
+  if( bpc == 16 && rawtile.sampleType == SampleType::FLOATINGPOINT ){
+    const size_t samples = (size_t) rawtile.width * rawtile.height * rawtile.channels;
+    convertToHalfInPlace( (float*) rawtile.data, samples );
+  }
 
   // Write entire tile as a single TIFF "strip"
-  if( TIFFWriteEncodedStrip( tiff, 0, (tdata_t) rawtile.data, len ) != len ){
+  if( TIFFWriteEncodedStrip( tiff, 0, (tdata_t) rawtile.data, (tmsize_t) data_bytes ) != (tmsize_t) data_bytes ){
     TIFFClose( tiff );
+    free( dest.buffer );
     throw string( "TIFFCompressor :: TIFFWriteEncodedStrip() error" );
   }
 
   // Finish up and close image
   TIFFClose( tiff );
 
+  // RawTile sizes are 32 bit, so refuse to silently truncate an oversized encoding
+  if( dest.end > std::numeric_limits<uint32_t>::max() ){
+    free( dest.buffer );
+    throw string( "TIFFCompressor :: Encoded TIFF exceeds maximum tile size" );
+  }
+
   // Allocate the appropriate amount of memory if the encoded TIFF is larger than the raw image buffer
-  len = dest.end;
+  const uint32_t len = (uint32_t) dest.end;
   if( len > rawtile.capacity ){
     if( rawtile.memoryManaged ) rawtile.deallocate( rawtile.data );
     rawtile.allocate( len );

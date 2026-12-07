@@ -38,6 +38,7 @@
 #include <stdexcept>
 
 #include "RawTile.h"
+#include "Statistics.h"
 
 
 /// Define our own derived exception class for file errors
@@ -170,8 +171,8 @@ class IIPImage {
   /// If we have an image sequence, the current X and Y position
   int currentX, currentY;
 
-  /// Image histogram
-  std::vector<unsigned int> histogram;
+  /// Image histogram statistics
+  Histogram histogram;
 
   /// Inter-band co-variance
   std::vector<float> covariance;

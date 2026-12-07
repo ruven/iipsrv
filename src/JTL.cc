@@ -72,24 +72,23 @@ void JTL::send( Session* session, int resolution, int tile ){
   }
 
 
-  // Determine which output encoding to use
+  // Determine which output codec to use
   ImageEncoding ct = session->view->output_format;
-  Compressor *compressor;
-  if( session->view->output_format == ImageEncoding::JPEG ) compressor = session->jpeg;
-  else if( session->view->output_format == ImageEncoding::TIFF ) compressor = session->tiff;
-#ifdef HAVE_PNG
-  else if( session->view->output_format == ImageEncoding::PNG ) compressor = session->png;
-#endif
-#ifdef HAVE_WEBP
-  else if( session->view->output_format == ImageEncoding::WEBP ) compressor = session->webp;
-#endif
-#ifdef HAVE_AVIF
-  else if( session->view->output_format == ImageEncoding::AVIF ) compressor = session->avif;
-#endif
-#ifdef HAVE_JXL
-  else if( session->view->output_format == ImageEncoding::JXL ) compressor = session->jxl;
-#endif
-  else compressor = session->jpeg;
+  Compressor *compressor = session->getCompressor();
+
+  // Determine best supported bit depth and sample type for requested depth and type
+  unsigned int bpc = session->view->bpc;
+  SampleType sample_type = session->view->sample_type;
+  compressor->closestSupportedBitDepth( &bpc, &sample_type );
+  if( session->view->bpc != bpc || session->view->sample_type != sample_type ){
+    if( session->loglevel >= 3 ){
+      *(session->logfile) << "JTL :: Clamping output format to " << bpc << " bit "<< (sample_type==SampleType::FLOATINGPOINT ? "floating point" : "integer") << endl;
+    }
+  }
+
+  // Float output is always processed in a 32 bit float buffer, so derive the
+  // buffer depth used for the pixel pipeline from the requested output depth
+  const unsigned int buffer_bpc = ( sample_type == SampleType::FLOATINGPOINT ) ? 32 : bpc;
 
 
   TileManager tilemanager( session->tileCache, *session->image, compressor, session->logfile, session->loglevel );
@@ -97,7 +96,8 @@ void JTL::send( Session* session, int resolution, int tile ){
 
   // First calculate histogram if we have asked for either binarization,
   //  histogram equalization or contrast stretching
-  if( session->view->requireHistogram() && (*session->image)->histogram.empty() ){
+  if( session->view->requireHistogram() && (*session->image)->histogram.empty() &&
+      (*session->image)->getColorSpace() != ColorSpace::BINARY ){
 
     if( session->loglevel >= 4 ) function_timer.start();
 
@@ -173,10 +173,17 @@ void JTL::send( Session* session, int resolution, int tile ){
 
 
   // Request uncompressed tile if raw pixel data is required for processing
-  if( (*session->image)->getNumBitsPerPixel() > 8 || (*session->image)->getColorSpace() == ColorSpace::CIELAB
+  if( (*session->image)->getColorSpace() == ColorSpace::CIELAB
       || (*session->image)->getNumChannels() == 2 || (*session->image)->getNumChannels() > 3
-      || ( (session->view->colorspace==ColorSpace::GREYSCALE || session->view->colorspace==ColorSpace::BINARY) &&
-	   (*session->image)->getNumChannels()==3 && (*session->image)->getNumBitsPerPixel()==8 )
+      // Force raw data whenever a pixel-level colour transform (greyscale or
+      // binary) will run: TileManager may otherwise return a pre-encoded or
+      // cached compressed tile, but these transforms operate on decoded pixels
+      || ( session->view->colorspace==ColorSpace::GREYSCALE && (*session->image)->getColorSpace() != ColorSpace::GREYSCALE )
+      || ( session->view->colorspace==ColorSpace::BINARY && (*session->image)->getColorSpace() != ColorSpace::BINARY )
+      || (*session->image)->getNumBitsPerPixel() != bpc || (*session->image)->sampleType != sample_type
+      // A 16 bit float request must be re-encoded: float buffers are always
+      // 32 bit, so direct compression of the raw tile would emit 32F instead
+      || ( bpc != 32 && sample_type == SampleType::FLOATINGPOINT )
       || session->view->floatProcessing() || session->view->equalization
       || session->view->getRotation() != 0.0 || session->view->flip != 0
       || ( session->watermark && (session->watermark)->isSet() )
@@ -269,7 +276,8 @@ void JTL::send( Session* session, int resolution, int tile ){
 
 
   // Only use our floating point image processing pipeline if necessary
-  if( rawtile.sampleType == SampleType::FLOATINGPOINT || session->view->floatProcessing() ){
+  if( rawtile.compressionType == ImageEncoding::RAW &&
+      ( rawtile.sampleType == SampleType::FLOATINGPOINT || session->view->floatProcessing() ) ){
 
     // Make a copy of our max and min as we may change these
     vector <float> min = (*session->image)->min;
@@ -285,51 +293,15 @@ void JTL::send( Session* session, int resolution, int tile ){
     // Change our image max and min if we have asked for a contrast stretch
     if( session->view->contrast == -1 && !(*session->image)->histogram.empty() ){
 
-      const vector<unsigned int>& hist = (*session->image)->histogram;
-
-      // Exact pixel count from the smallest image in pyramid
-      uint32_t pixels = (*session->image)->image_widths[num_res-1] * (*session->image)->image_heights[num_res-1];
-
-      // Clip is expressed as a percentile: 100.0 for unclipped full range, 98.0 for 2% clipping etc. Calculate number of pixels to clip
-      // Note we divide by 200 as clipping is from both top and bottom
-      uint32_t clip_count = (uint32_t)( (float)pixels * ( (100.0 - session->view->clip) / 200.0 ) );
-
-      // Find lower bound
-      unsigned int n0 = 0;
-      uint32_t accum = 0;
-      while( n0 < hist.size() - 1 && accum + hist[n0] < clip_count ){
-	accum += hist[n0++];
-      }
-
-      // Find upper bound
-      unsigned int n1 = hist.size() - 1;
-      accum = 0;
-      while( n1 > n0 && accum + hist[n1] < clip_count ){
-	accum += hist[n1--];
-      }
-
-      // Safeguard against completely flat/uniform images
-      if( n1 <= n0 ){
-	n0 = 0;
-	n1 = hist.size() - 1;
-      }
-
-      // Histogram has been calculated using 8 bits, so scale up to native bit depth
-      if( rawtile.bpc > 8 && rawtile.sampleType == SampleType::FIXEDPOINT ){
-	uint64_t scale = ((1ULL << rawtile.bpc) - 1) / 255;
-	n0 = (unsigned int)(n0 * scale);
-	n1 = (unsigned int)(n1 * scale);
-      }
-
-      min.assign( rawtile.channels, (float)n0 );
-      max.assign( rawtile.channels, (float)n1 );
+      const pair<unsigned int,unsigned int> range =
+	(*session->image)->histogram.percentileStretch( session->view->clip, rawtile.sampleType == SampleType::FIXEDPOINT,
+							rawtile.bpc, rawtile.channels, min, max );
 
       // Reset our contrast
       session->view->contrast = 1.0;
 
       if( session->loglevel >= 4 ){
-	*(session->logfile) << "JTL :: Applying contrast stretch for image range of "
-			    << n0 << " - " << n1 << endl;
+	*(session->logfile) << "JTL :: Applying contrast stretch for image range of " << range.first << " - " << range.second << endl;
       }
     }
 
@@ -450,26 +422,27 @@ void JTL::send( Session* session, int resolution, int tile ){
     }
 
 
-    // Apply any contrast adjustments and/or clip to 8bit from 16 or 32 bit
+    // Apply any contrast adjustments and/or clip to the requested bit depth
     float contrast = session->view->contrast;
     if( session->loglevel >= 4 ){
-      *(session->logfile) << "JTL :: Applying contrast of " << contrast << " and converting to 8 bit";
+      *(session->logfile) << "JTL :: Applying contrast of " << contrast << " and converting to " << bpc << " bits per channel";
       function_timer.start();
     }
-    session->processor->contrast( rawtile, contrast );
+    session->processor->contrast_and_quantize( rawtile, contrast, buffer_bpc, sample_type );
     if( session->loglevel >= 4 ){
       *(session->logfile) << " in " << function_timer.getTime() << " microseconds" << endl;
     }
 
   }
 
-  // If no image processing is being done, but we have a 32 or 16 bit fixed point image, do a fast rescale to 8 bit
-  else if( rawtile.bpc > 8 ){
+  // If no image processing is being done, do a fast rescale to the requested bit depth
+  else if( rawtile.compressionType == ImageEncoding::RAW && ( rawtile.bpc != buffer_bpc || rawtile.sampleType != sample_type ) ){
+
     if( session->loglevel >= 4 ){
-      *(session->logfile) << "JTL :: Scaling from " << rawtile.bpc << " to 8 bits per channel in ";
+      *(session->logfile) << "JTL :: Scaling from " << rawtile.bpc << " to " << bpc << " bits per channel in ";
       function_timer.start();
     }
-    session->processor->scale_to_8bit( rawtile );
+    session->processor->scale_to_bpc( rawtile, buffer_bpc, sample_type );
     if( session->loglevel >= 4 ) *(session->logfile) << function_timer.getTime() << " microseconds" << endl;
   } 
 
@@ -507,7 +480,7 @@ void JTL::send( Session* session, int resolution, int tile ){
       *(session->logfile) << "JTL :: Converting to binary with threshold ";
       function_timer.start();
     }
-    unsigned int threshold = session->processor->threshold( (*session->image)->histogram );
+    float threshold = session->processor->threshold( (*session->image)->histogram );
     session->processor->binary( rawtile, threshold );
     if( session->loglevel >= 4 ){
       *(session->logfile) << threshold << " in " << function_timer.getTime() << " microseconds" << endl;
@@ -562,14 +535,17 @@ void JTL::send( Session* session, int resolution, int tile ){
   // Apply the watermark if we have one. This should always be applied last
   if( session->watermark && (session->watermark)->isSet() ){
     if( session->loglevel >= 4 ) function_timer.start();
-    session->watermark->apply( rawtile.data, rawtile.width, rawtile.height, rawtile.channels, rawtile.bpc );
-    if( session->loglevel >= 4 ) *(session->logfile) << "JTL :: Watermark applied in " << function_timer.getTime()
-				 << " microseconds" << endl;
+    session->watermark->apply( rawtile.data, rawtile.width, rawtile.height, rawtile.channels, rawtile.bpc, 0, rawtile.sampleType == SampleType::FLOATINGPOINT );
+    if( session->loglevel >= 4 ) *(session->logfile) << "JTL :: Watermark applied in " << function_timer.getTime() << " microseconds" << endl;
   }
 
 
   // Compress to requested output format
   if( rawtile.compressionType == ImageEncoding::RAW ){
+
+    // Set the requested clamped bit depth for the encoder
+    compressor->setBitDepth( bpc );
+
     if( session->loglevel >= 4 ){
       *(session->logfile) << "JTL :: Compressing raw tile data";
       function_timer.start();

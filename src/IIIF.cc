@@ -667,14 +667,48 @@ void IIIF::run( Session* session, const string& src )
       // Check for a format specifier
       pos = quality.find_last_of(".");
 
-      // Get requested output format: JPEG, PNG and WebP are currently supported
+      // Get requested output format: JPEG, PNG, WebP, AVIF, JPEG-XL and TIFF are currently supported
       if ( pos != string::npos ){
         format = quality.substr( pos + 1, string::npos );
         quality.erase( pos, string::npos );
 
-	if( format == "jpg" ) session->view->output_format = ImageEncoding::JPEG;
+        // IIIF does not define bit depths, so allow an IIPImage-specific
+        // suffix such as color.png:16 or color.png:32F when extensions are enabled
+        if( IIIF::extensions ){
+          const size_t colon = format.find_last_of(":");
+          if( colon != string::npos ){
+            string depth = format.substr( colon + 1 );
+            format.erase( colon, string::npos );
+            transform( depth.begin(), depth.end(), depth.begin(), ::toupper );
+
+            if( depth == "8" ){
+              session->view->bpc = 8;
+              session->view->sample_type = SampleType::FIXEDPOINT;
+            }
+            else if( depth == "16" ){
+              session->view->bpc = 16;
+              session->view->sample_type = SampleType::FIXEDPOINT;
+            }
+            else if( depth == "32" ){
+              session->view->bpc = 32;
+              session->view->sample_type = SampleType::FIXEDPOINT;
+            }
+            else if( depth == "16F" ){
+              session->view->bpc = 16;
+              session->view->sample_type = SampleType::FLOATINGPOINT;
+            }
+            else if( depth == "32F" ){
+              session->view->bpc = 32;
+              session->view->sample_type = SampleType::FLOATINGPOINT;
+            }
+            else throw invalid_argument( "IIIF :: Unsupported output bit depth: " + depth );
+          }
+        }
+
+	if( format == "jpg" )       session->view->output_format = ImageEncoding::JPEG;
+	else if( format == "tif" )  session->view->output_format = ImageEncoding::TIFF;
 #ifdef HAVE_PNG
-	else if( format == "png" ) session->view->output_format = ImageEncoding::PNG;
+	else if( format == "png" )  session->view->output_format = ImageEncoding::PNG;
 #endif
 #ifdef HAVE_WEBP
 	else if( format == "webp" ) session->view->output_format = ImageEncoding::WEBP;
@@ -683,9 +717,15 @@ void IIIF::run( Session* session, const string& src )
 	else if( format == "avif" ) session->view->output_format = ImageEncoding::AVIF;
 #endif
 #ifdef HAVE_JXL
-	else if( format == "jxl" ) session->view->output_format = ImageEncoding::JXL;
+	else if( format == "jxl" )  session->view->output_format = ImageEncoding::JXL;
 #endif
 	else throw invalid_argument( "IIIF :: Unsupported output format: " + format );
+
+	// Make sure our format supports the output bit depth and sample type
+        Compressor* compressor = session->getCompressor();
+	if( ! compressor->supportsBitDepth( session->view->bpc, session->view->sample_type ) ){
+	  throw invalid_argument( "IIIF :: Bit depth and sample type unsupported by " + format );
+	}
       }
 
 

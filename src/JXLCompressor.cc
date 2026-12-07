@@ -120,28 +120,37 @@ void JXLCompressor::configure( const RawTile& rawtile ){
     throw string( "JXLCompressor :: Only 1 to 4 channels are supported" );
   }
 
+  // Floating point samples are always stored as 32 bit floats. A 16 bit
+  // float request is carried in Compressor::bpc: libjxl converts the float
+  // input buffer to a 16 bit float codestream internally, so no half-float
+  // conversion needed
+  const bool floating = rawtile.sampleType == SampleType::FLOATINGPOINT;
+  const unsigned int encoded_bpc = bpc ? bpc : rawtile.bpc;
+  const unsigned int exponent_bits = floating ? ( encoded_bpc == 16 ? 5 : 8 ) : 0;
+
   JxlBasicInfo info;
 
   // Set some basic information
   JxlEncoderInitBasicInfo( &info );
   info.xsize = rawtile.width;
   info.ysize = rawtile.height;
-  info.bits_per_sample = rawtile.bpc;
-  info.exponent_bits_per_sample = ( rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT ) ? 8 : 0;
+  info.bits_per_sample = encoded_bpc;
+  info.exponent_bits_per_sample = exponent_bits;
   info.num_color_channels     = (rawtile.channels >= 3) ? 3 : 1;
-  info.alpha_bits             = (rawtile.channels == 4 || rawtile.channels == 2) ? rawtile.bpc : 0;
-  info.alpha_exponent_bits    = (rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT && (rawtile.channels == 4 || rawtile.channels == 2)) ? 8 : 0;
+  info.alpha_bits             = (rawtile.channels == 4 || rawtile.channels == 2) ? encoded_bpc : 0;
+  info.alpha_exponent_bits    = (floating && (rawtile.channels == 4 || rawtile.channels == 2)) ? exponent_bits : 0;
   info.num_extra_channels     = (rawtile.channels == 4 || rawtile.channels == 2) ? 1 : 0;
   // uses_original_profile must be true for lossless and whenever an ICC profile
   // is embedded, so the encoder treats it as the authoritative colour description
   info.uses_original_profile  = (this->Q == -1 || (embedICC && !icc.empty())) ? JXL_TRUE : JXL_FALSE;
 
-  // Define the image pixel format
+  // Define the image pixel format. This describes the input buffer, not the output codestream:
+  // Thus, float input = 32 bit even for a 16 bit float output
   JxlDataType sample_type;
-  if( rawtile.bpc == 8 ) sample_type = JXL_TYPE_UINT8;
-  else if( rawtile.bpc == 16 ) sample_type = JXL_TYPE_UINT16;
+  if( rawtile.bpc == 8 && rawtile.sampleType == SampleType::FIXEDPOINT ) sample_type = JXL_TYPE_UINT8;
+  else if( rawtile.bpc == 16 && rawtile.sampleType == SampleType::FIXEDPOINT ) sample_type = JXL_TYPE_UINT16;
   else if( rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT ) sample_type = JXL_TYPE_FLOAT;
-  else throw string( "JXLCompressor :: Unsupported sample type and bit depth. JXL supports 8 and 16 bit integers and 32 bit floating point" );
+  else throw string( "JXLCompressor :: Unsupported sample type and bit depth. JXL supports 8 and 16 bit integers and 16/32 bit floating point" );
 
   if( JxlEncoderSetBasicInfo( jxl, &info) != JXL_ENC_SUCCESS ){
     throw string( "JXLCompressor :: JxlEncoderSetBasicInfo() error" );
@@ -152,7 +161,7 @@ void JXLCompressor::configure( const RawTile& rawtile ){
   if( rawtile.channels == 2 || rawtile.channels == 4 ){
     JxlExtraChannelInfo ec_info;
     JxlEncoderInitExtraChannelInfo( JXL_CHANNEL_ALPHA, &ec_info );
-    ec_info.bits_per_sample          = rawtile.bpc;
+    ec_info.bits_per_sample          = encoded_bpc;
     ec_info.exponent_bits_per_sample = info.exponent_bits_per_sample;
     if( JxlEncoderSetExtraChannelInfo( jxl, 0, &ec_info ) != JXL_ENC_SUCCESS ){
       throw string( "JXLCompressor :: JxlEncoderSetExtraChannelInfo() error" );
@@ -228,8 +237,11 @@ RawTile JXLCompressor::encode( const RawTile& rawtile ){
   if( rawtile.data == NULL ) throw string( "JXLCompressor :: NULL input data" );
   if( rawtile.width == 0 || rawtile.height == 0 ) throw string( "JXLCompressor :: Invalid image dimensions" );
 
-  // Total byte size of input pixel data (overflow-checked)
-  unsigned int bytes_per_pixel = (unsigned int) rawtile.channels * (rawtile.bpc / 8);
+  // Total byte size of input pixel data (overflow-checked). Floating point
+  // buffers are always 32 bit floats, independent of the encoded depth.
+  const unsigned int bytes_per_sample = (rawtile.sampleType == SampleType::FLOATINGPOINT)
+                                        ? 4u : (unsigned int)( rawtile.bpc / 8 );
+  unsigned int bytes_per_pixel = (unsigned int) rawtile.channels * bytes_per_sample;
   if( bytes_per_pixel == 0 ) throw string( "JXLCompressor :: Invalid bit depth" );
   size_t bytes = (size_t) rawtile.width * (size_t) rawtile.height;
   if( bytes > std::numeric_limits<size_t>::max() / bytes_per_pixel ) throw string( "JXLCompressor :: Input too large" );

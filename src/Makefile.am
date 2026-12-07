@@ -46,6 +46,7 @@ EXTRA_iipsrv_fcgi_SOURCES = Main.cc DSOImage.h DSOImage.cc \
 			JXLCompressor.h JXLCompressor.cc
 
 iipsrv_fcgi_SOURCES = \
+			Statistics.h \
 			IIPImage.h \
 			IIPImage.cc \
 			EXIF.h \

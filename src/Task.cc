@@ -74,6 +74,7 @@ Task* Task::factory( const string& t ){
   if( type == "obj" ) return new OBJ;
   else if( type == "fif" ) return new FIF;
   else if( type == "qlt" ) return new QLT;
+  else if( type == "bpc" ) return new BPC;
   else if( type == "sds" ) return new SDS;
   else if( type == "minmax" ) return new MINMAX;
   else if( type == "cnt" ) return new CNT;
@@ -178,6 +179,51 @@ void QLT::run( Session* session, const string& argument ){
 #endif
 
   if( session->loglevel >= 2 ) *(session->logfile) << "QLT :: Requested quality is " << factor << endl;
+
+}
+
+
+void BPC::run( Session* session, const string& argument ){
+
+  if( argument.empty() ) return;
+
+  // Only 8, 16 and 32 bit output are supported, with floating point at 16 and 32 bit
+  // Normalize to upper case so that 16f and 16F are accepted interchangeably
+  string upper = argument;
+  transform( upper.begin(), upper.end(), upper.begin(), ::toupper );
+
+  unsigned int bpc = 0;
+  SampleType sample_type = SampleType::FIXEDPOINT;
+
+  if( upper == "8" ) bpc = 8;
+  else if( upper == "16" ) bpc = 16;
+  else if( upper == "32" ) bpc = 32;
+  else if( upper == "16F" ){
+    bpc = 16;
+    sample_type = SampleType::FLOATINGPOINT;
+  }
+  else if( upper == "32F" ){
+    bpc = 32;
+    sample_type = SampleType::FLOATINGPOINT;
+  }
+  else{
+    if( session->loglevel >= 1 ){
+      *(session->logfile) << "BPC :: Unsupported output bit depth: " << argument
+			  << ". Must be 8, 16, 32, 16F or 32F" << endl;
+    }
+    return;
+  }
+
+  // View::bpc holds the requested output depth (e.g. 16 for 16 bit float);
+  // floating point output is still buffered as 32 bit floats upstream.
+  session->view->bpc = bpc;
+  session->view->sample_type = sample_type;
+
+  if( session->loglevel >= 2 ){
+    *(session->logfile) << "BPC :: Output bits per channel set to " << bpc
+			<< ( sample_type == SampleType::FLOATINGPOINT ? " (floating point)" : "" )
+			<< endl;
+  }
 
 }
 

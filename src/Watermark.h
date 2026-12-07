@@ -10,7 +10,7 @@
     Culture of the Czech Republic.
 
 
-    Copyright (C) 2010-2025 Ruven Pillay.
+    Copyright (C) 2010-2026 Ruven Pillay.
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -105,11 +105,12 @@ class Watermark {
       @param width tile width
       @param height tile height
       @param channels number of channels
-      @param bpc bits per channel (8 or 16)
+      @param bpc bits per channel (8, 16 or 32)
       @param block size in pixels of square block size used for watermark tiling (optional).
              By default image size is used and only a single watermark applied
+      @param floating_point whether the output buffer contains floating point samples
    */
-  void apply( void* data, unsigned int width, unsigned int height, unsigned int channels, unsigned int bpc, unsigned int block=0 );
+  void apply( void* data, unsigned int width, unsigned int height, unsigned int channels, unsigned int bpc, unsigned int block=0, bool floating_point=false );
 
   /// Return watermark image path
   std::string getImage(){ return _image; };

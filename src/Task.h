@@ -77,6 +77,34 @@ struct Session {
   FCGIWriter* out;
 #endif
 
+  /// Return the compressor for the current request's output format
+  Compressor* getCompressor() const {
+    return view ? getCompressor( view->output_format ) : jpeg;
+  }
+
+  /// Return the compressor for the given output format
+  /** Defaults to JPEG for unknown encodings, matching the historical fallback.
+   */
+  Compressor* getCompressor( ImageEncoding format ) const {
+    switch( format ){
+      case ImageEncoding::JPEG: return jpeg;
+      case ImageEncoding::TIFF: return tiff;
+#ifdef HAVE_PNG
+      case ImageEncoding::PNG: return png;
+#endif
+#ifdef HAVE_WEBP
+      case ImageEncoding::WEBP: return webp;
+#endif
+#ifdef HAVE_AVIF
+      case ImageEncoding::AVIF: return avif;
+#endif
+#ifdef HAVE_JXL
+      case ImageEncoding::JXL: return jxl;
+#endif
+      default: return jpeg;
+    }
+  }
+
 };
 
 
@@ -163,6 +191,13 @@ class OBJ : public Task {
 
 /// JPEG Quality Command
 class QLT : public Task {
+ public:
+  void run( Session* session, const std::string& argument );
+};
+
+
+/// Output Bits Per Channel Command
+class BPC : public Task {
  public:
   void run( Session* session, const std::string& argument );
 };

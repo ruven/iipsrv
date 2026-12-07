@@ -134,7 +134,7 @@ class JXLCompressor : public Compressor {
   */
   bool supportsBitDepth( unsigned int bpc, SampleType type = SampleType::FIXEDPOINT ) const override {
     return ( type == SampleType::FIXEDPOINT && ( bpc == 8 || bpc == 16 ) ) ||
-           ( type == SampleType::FLOATINGPOINT && bpc == 32 );
+           ( type == SampleType::FLOATINGPOINT && ( bpc == 16 || bpc == 32 ) );
   }
 
 

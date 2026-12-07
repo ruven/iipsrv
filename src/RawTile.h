@@ -101,6 +101,13 @@ class RawTile {
   void *data;
 
 
+  /// Check that this tile is safe to process: allocated buffer and valid geometry
+  /** @return whether Rawtile data is valid */
+  bool valid() const {
+    return data && channels > 0 && width > 0 && height > 0;
+  }
+
+
   /// Main constructor
   /** @param tn tile number
       @param res resolution

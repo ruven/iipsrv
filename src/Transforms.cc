@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <numeric>
 #include <limits>
+#include <type_traits>
 #include "Transforms.h"
 #include "Transforms_Resample.h"
 
@@ -30,7 +31,6 @@
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
 #endif
-
 
 
 // Define something similar to C99 std::isfinite if this does not exist
@@ -48,6 +48,22 @@ static bool isfinite( float arg )
 #endif
 
 
+/* Dispatch to a templated transform on the tile's sample type.
+   Fully explicit so that unexpected depth/type combinations fall
+   through rather than being silently cast to the wrong storage type.
+ */
+#define DISPATCH_TYPED( in, fn, ... )                                        \
+  do {                                                                       \
+    if( (in).sampleType == SampleType::FLOATINGPOINT && (in).bpc == 32 )     \
+      fn<float>( (in), ##__VA_ARGS__ );                                      \
+    else if( (in).sampleType == SampleType::FIXEDPOINT && (in).bpc == 32 )   \
+      fn<unsigned int>( (in), ##__VA_ARGS__ );                               \
+    else if( (in).sampleType == SampleType::FIXEDPOINT && (in).bpc == 16 )   \
+      fn<unsigned short>( (in), ##__VA_ARGS__ );                             \
+    else if( (in).sampleType == SampleType::FIXEDPOINT && (in).bpc == 8 )    \
+      fn<unsigned char>( (in), ##__VA_ARGS__ );                              \
+  } while(0)
+
 
 /* Size threshold for using parallel loops (256x256 pixels)
  */
@@ -59,6 +75,7 @@ static bool isfinite( float arg )
 #define D65_X0 95.0470
 #define D65_Y0 100.0
 #define D65_Z0 108.8827
+
 
 /* D65 XYZ <-> sRGB conversion matrices
  */
@@ -75,89 +92,103 @@ using namespace std;
 
 
 
+template <typename T>
+static void normalize_typed( const T* src, float* dst, uint64_t np, unsigned int nc,
+			       const vector<float>& max, const vector<float>& min )
+{
+  // Check if all channels share the same min and max (the default for 99.9% of images)
+  bool uniform = true;
+  for( unsigned int c = 1; c < nc; ++c ){
+    if( min[c] != min[0] || max[c] != max[0] ){
+	uniform = false;
+	break;
+    }
+  }
+
+  if( uniform ){
+    const float min0 = min[0];
+    const float diff0 = max[0] - min0;
+    // A degenerate (zero or sub-epsilon) range maps every sample to 0, matching
+    // histogram(); scaling by 1e30 would blow any off-center sample up to Inf
+    const float invdiff0 = fabs(diff0) > 1e-30f ? 1.0f / diff0 : 0.0f;
+
+    // Always process the samples: for floating point input over [0,1] this is
+    // an identity pass, but it must still run to sanitize NaN -> 0.0f and
+    // +/-Inf -> 0.0f/1.0f, exactly as every other float input is sanitized.
+
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( np > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t n = 0; n < np; ++n ){
+	if( std::is_floating_point<T>::value ){
+	  const float v = (float)src[n];
+	  if( v != v ) dst[n] = 0.0f;                      // NaN -> no data
+	  else if( !isfinite(v) ) dst[n] = v > 0.0f ? 1.0f : 0.0f;
+	  else dst[n] = (v - min0) * invdiff0;
+	}
+	else{
+	  dst[n] = (src[n] - min0) * invdiff0;
+	}
+    }
+  }
+  else{
+    // Non-uniform min/max per channel fallback: process pixel-interleaved
+    vector<float> invdiff( nc );
+    for( unsigned int c = 0; c < nc; ++c ){
+	const float diff = max[c] - min[c];
+	invdiff[c] = fabs(diff) > 1e-30f ? 1.0f / diff : 0.0f;
+    }
+
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( np > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t n = 0; n < np; n += nc ){
+	for( unsigned int c = 0; c < nc; ++c ){
+	  if( std::is_floating_point<T>::value ){
+	    const float v = (float)src[n + c];
+	    if( v != v ) dst[n + c] = 0.0f;
+	    else if( !isfinite(v) ) dst[n + c] = v > 0.0f ? 1.0f : 0.0f;
+	    else dst[n + c] = (v - min[c]) * invdiff[c];
+	  }
+	  else{
+	    dst[n + c] = (src[n + c] - min[c]) * invdiff[c];
+	  }
+	}
+    }
+  }
+}
+
+
 // Normalization function
 void Transform::normalize( RawTile& in, const vector<float>& max, const vector<float>& min ) {
 
-  float *normdata;
+  // Check input validity
+  if( !in.valid() ) return;
+  if( min.size() < (size_t)in.channels || max.size() < (size_t)in.channels ) return;
 
   const uint64_t np = (uint64_t) in.width * in.height * in.channels;
   if( np > (std::numeric_limits<uint32_t>::max() / sizeof(float)) ) return;
 
-  unsigned int nc = in.channels;
+  const unsigned int nc = in.channels;
 
-  // Type pointers
-  float* fptr;
-  unsigned int* uiptr;
-  unsigned short* usptr;
-  unsigned char* ucptr;
+  float *normdata = ( in.bpc == 32 && in.sampleType == SampleType::FLOATINGPOINT ) ? (float*)in.data : new float[np];
 
-  if( in.bpc == 32 && in.sampleType == SampleType::FLOATINGPOINT ) {
-    normdata = (float*)in.data;
+  if( in.bpc == 32 && in.sampleType == SampleType::FLOATINGPOINT ){
+    normalize_typed( (const float*)in.data, normdata, np, nc, max, min );
   }
-  else {
-    normdata = new float[np];
+  else if( in.bpc == 32 && in.sampleType == SampleType::FIXEDPOINT ){
+    normalize_typed( (const unsigned int*)in.data, normdata, np, nc, max, min );
   }
-
-  // Loop through each channel
-  for( uint32_t c = 0 ; c<nc ; c++){
-
-    float minc = min[c];
-    float diffc = max[c] - minc;
-    float invdiffc = fabs(diffc) > 1e-30? 1./diffc : 1e30;
-
-    // Normalize our data
-    if( in.bpc == 32 && in.sampleType == SampleType::FLOATINGPOINT ) {
-
-      // Skip if channel data already normalized
-      if( min[c] == 0.0 && max[c] == 1.0 ) continue;
-
-      fptr = (float*)in.data;
-      // Loop through our pixels for floating point pixels
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for
-#endif
-      for( uint64_t n=c; n<np; n+=nc ){
-        normdata[n] = isfinite(fptr[n])? (fptr[n] - minc) * invdiffc : 0.0f;
-      }
-    }
-    else if( in.bpc == 32 && in.sampleType == SampleType::FIXEDPOINT ) {
-      uiptr = (unsigned int*)in.data;
-      // Loop through our pixels for unsigned int pixels
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for
-#endif
-      for( uint64_t n=c; n<np; n+=nc ){
-        normdata[n] = (uiptr[n] - minc) * invdiffc;
-      }
-    }
-    else if( in.bpc == 16 ) {
-      usptr = (unsigned short*)in.data;
-      // Loop through our unsigned short pixels
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for
-#endif
-      for( uint64_t n=c; n<np; n+=nc ){
-        normdata[n] = (usptr[n] - minc) * invdiffc;
-      }
-    }
-    else {
-      ucptr = (unsigned char*)in.data;
-      // Loop through our unsigned char pixels
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for
-#endif
-      for( uint64_t n=c; n<np; n+=nc ){
-        normdata[n] = (ucptr[n] - minc) * invdiffc;
-      }
-    }
+  else if( in.bpc == 16 ){
+    normalize_typed( (const unsigned short*)in.data, normdata, np, nc, max, min );
+  }
+  else{
+    // 8-bit or sub-byte images
+    normalize_typed( (const unsigned char*)in.data, normdata, np, nc, max, min );
   }
 
   // Delete our original buffers, unless we already had floats
@@ -168,11 +199,11 @@ void Transform::normalize( RawTile& in, const vector<float>& max, const vector<f
   // Assign our buffer
   in.data = normdata;
 
-  // Update metadata
-  in.memoryManaged = true;
+  // Update metadata. Only update memoryManaged if we have definitely modified data
+  if( !(in.bpc == 32 && in.sampleType == SampleType::FLOATINGPOINT) ) in.memoryManaged = true;
   in.bpc = 32;
   in.sampleType = SampleType::FLOATINGPOINT;
-  in.capacity = (uint32_t)( np << 2 );  // Multiply by 4 for float
+  in.capacity = (uint32_t)( np * sizeof(float) );
   in.dataLength = in.capacity;
 
 }
@@ -181,6 +212,9 @@ void Transform::normalize( RawTile& in, const vector<float>& max, const vector<f
 
 // Hillshading function - input data is a normalized floating-point 3-band normal map
 void Transform::shade( RawTile& in, int h_angle, int v_angle ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   // Incident light angle. Convert to radians in floating point
   float a = ((float)h_angle * M_PI) / 180.0;
@@ -241,7 +275,7 @@ void Transform::shade( RawTile& in, int h_angle, int v_angle ){
 
   in.data = buffer;
   in.channels = 1;
-  in.dataLength = (uint32_t) in.width * in.height * (in.bpc/8);
+  in.dataLength = (uint32_t) in.width * in.height * sizeof(float);
   in.capacity = in.dataLength;
 }
 
@@ -376,6 +410,9 @@ void Transform::sRGB2LAB( const float *in, float *out ){
 // Convert whole image from CIELAB to sRGB. Input data can be in 8 bit, 16 bit or floating point form
 void Transform::LAB2sRGB( RawTile& in ){
 
+  // Check input validity
+  if( !in.valid() ) return;
+
   const uint64_t np = (uint64_t) in.width * in.height * in.channels;
   if( np > (std::numeric_limits<uint32_t>::max() / sizeof(float)) ) return;
 
@@ -439,7 +476,7 @@ void Transform::LAB2sRGB( RawTile& in ){
     in.memoryManaged = true;
     in.bpc = 32;
     in.sampleType = SampleType::FLOATINGPOINT;
-    in.capacity = (uint32_t)( np << 2 ); // Multiply by 4 for float
+    in.capacity = (uint32_t)( np * sizeof(float) );
     in.dataLength = in.capacity;
   }
 }
@@ -480,6 +517,9 @@ void Transform::sRGB2LAB( RawTile& in ){
 // Based on the routine colormap.cpp in Imagin Raytracer by Olivier Ferrand http://www.imagin-raytracer.org
 // Note that the colormap is applied to only the first band of each input image
 void Transform::cmap( RawTile& in, enum cmap_type cmap ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   unsigned in_chan = in.channels;
   unsigned out_chan = 3;
@@ -617,7 +657,7 @@ void Transform::cmap( RawTile& in, enum cmap_type cmap ){
   in.data = outptr;
   in.memoryManaged = true;
   in.channels = out_chan;
-  in.dataLength = (uint32_t)( onp * (in.bpc/8) );
+  in.dataLength = (uint32_t)( onp * sizeof(float) );
   in.capacity = in.dataLength;
 }
 
@@ -625,6 +665,9 @@ void Transform::cmap( RawTile& in, enum cmap_type cmap ){
 
 // Inversion function
 void Transform::inv( RawTile& in ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   uint64_t np = (uint64_t) in.width * in.height * in.channels;
   float *infptr = (float*) in.data;
@@ -678,82 +721,218 @@ void Transform::interpolate_lanczos3( RawTile& in, unsigned int resampled_width,
 
 
 
-// Fast efficient scaling of higher fixed point bit depths to 8 bit
-void Transform::scale_to_8bit( RawTile& in ){
+template<typename Src, typename Dst, typename Op>
+static void map_samples( const RawTile& in, unsigned char* buffer, uint64_t np, Op op ){
 
-  // Skip floating point data and data already in 8 bit form
-  if( in.bpc == 8 || in.sampleType == SampleType::FLOATINGPOINT ) return;
-
-  uint64_t np = (uint64_t) in.width * in.height * in.channels;
-  if( np > std::numeric_limits<uint32_t>::max() ) return;
-  unsigned char* buffer = new unsigned char[np];
-
-  // 32 bit fixed point integer
-  if( in.bpc == 32 && in.sampleType == SampleType::FIXEDPOINT ){
+  const Src* src = (const Src*) in.data;
+  Dst* out = (Dst*) buffer;
 #if defined(__ICC) || defined(__INTEL_COMPILER)
 #pragma ivdep
 #elif defined(_OPENMP)
 #pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
 #endif
-    for( uint64_t n=0; n<np; n++ ){
-      buffer[n] = (unsigned char)(((unsigned int*)in.data)[n] >> 16);
-    }
-    if( in.memoryManaged ) delete[] (unsigned int*) in.data;
-  }
+  for( uint64_t n=0; n<np; n++ ) out[n] = op( src[n] );
+}
 
-  // 16 bit unsigned short
-  else if( in.bpc == 16 ){
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-    for( uint64_t n=0; n<np; n++ ){
-      buffer[n] = (unsigned char)(((unsigned short*)in.data)[n] >> 8);
-    }
-    if( in.memoryManaged ) delete[] (unsigned short*) in.data;
-  }
-
-  // Replace original buffer with new 8 bit data and update metadata
-  in.data = buffer;
-  in.memoryManaged = true;
-  in.bpc = 8;
-  in.sampleType = SampleType::FIXEDPOINT;
-  in.capacity = (uint32_t) np;
-  in.dataLength = in.capacity;
+static inline double clamp01( float v ){
+  const double x = v;
+  return x > 0.0 ? ( x < 1.0 ? x : 1.0 ) : 0.0;
 }
 
 
 
-// Function to apply a contrast adjustment to data in floating point and convert to 8 bit
-void Transform::contrast( RawTile& in, float contrast ){
+// Fast efficient scaling between bit depths and sample types
+void Transform::scale_to_bpc( RawTile& in, unsigned int bpc, SampleType sampleType ){
+
+  // Check input data and validate destination formats
+  if( !in.valid() ) return;
+  if( bpc != 8 && bpc != 16 && bpc != 32 ) return;
+  if( sampleType == SampleType::FLOATINGPOINT && bpc != 32 ) return;
+  if( in.sampleType == SampleType::FLOATINGPOINT ){
+    if( in.bpc != 32 ) return;
+  }
+  else if( in.bpc != 8 && in.bpc != 16 && in.bpc != 32 ) return;
+  if( in.bpc == bpc && in.sampleType == sampleType ) return;
 
   const uint64_t np = (uint64_t) in.width * in.height * in.channels;
-  if( np > std::numeric_limits<uint32_t>::max() ) return;
-  unsigned char* buffer = new unsigned char[np];
 
-  float* infptr = (float*)in.data;
-  const float max8 = 255.0;     // Max pixel value for 8 bit data
-  float cmax = max8 * contrast; // Set variable to avoid loop multiplication
+  // Make sure our byte length does not exceed uint32_t capacity
+  const uint64_t bytes_per_sample = bpc / 8;
+  if( np > std::numeric_limits<uint32_t>::max() / bytes_per_sample ) return;
 
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-  for( uint64_t n=0; n<np; n++ ){
-    float v = infptr[n] * cmax;
-    buffer[n] = (unsigned char)( (v<max8) ? (v<0.0? 0.0f : v) : max8 );
+  // Allocate our output using the target storage type
+  RawTile out( 0, 0, 0, 0, in.width, in.height, in.channels, bpc );
+  out.sampleType = sampleType;
+  out.allocate();
+  unsigned char* buffer = (unsigned char*) out.data;
+
+  // Convert to 32 bit floating point
+  if( sampleType == SampleType::FLOATINGPOINT ){
+
+    if( in.bpc == 8 ){
+      map_samples<unsigned char, float>( in, buffer, np,
+        []( unsigned char v ){ return v * (1.0f / 255.0f); } );
+    }
+    else if( in.bpc == 16 ){
+      map_samples<unsigned short, float>( in, buffer, np,
+        []( unsigned short v ){ return v * (1.0f / 65535.0f); } );
+    }
+    else{
+      map_samples<unsigned int, float>( in, buffer, np,
+        []( unsigned int v ){ return v * (1.0f / 4294967295.0f); } );
+    }
   }
 
-  // Replace original buffer with new
-  if( in.memoryManaged ) delete[] (float*) in.data;
-  in.data = buffer;
+  // Convert from 32 bit floating point, assuming normalized [0,1] data
+  else if( in.sampleType == SampleType::FLOATINGPOINT ){
+
+    // Round half-up via add-then-truncate instead of round(), which would stay
+    // a scalar libm call and block SIMD auto-vectorization of this hot loop.
+    // clamp01() keeps every value in [0, maxval], so x + 0.5 is non-negative,
+    // truncates to the exact round-half-up result and stays in output range
+    if( bpc == 8 ){
+      map_samples<float, unsigned char>( in, buffer, np,
+        []( float v ){ return (unsigned char)( clamp01(v) * 255.0 + 0.5 ); } );
+    }
+    else if( bpc == 16 ){
+      map_samples<float, unsigned short>( in, buffer, np,
+        []( float v ){ return (unsigned short)( clamp01(v) * 65535.0 + 0.5 ); } );
+    }
+    else{
+      map_samples<float, unsigned int>( in, buffer, np,
+        []( float v ){ return (unsigned int)( clamp01(v) * 4294967295.0 + 0.5 ); } );
+    }
+  }
+
+  // Scale up to 16 bit
+  else if( bpc == 16 ){
+
+    if( in.bpc == 8 ){
+      map_samples<unsigned char, unsigned short>( in, buffer, np,
+        []( unsigned char v ){ return (unsigned short)( v * 257u ); } );
+    }
+    else{
+      map_samples<unsigned int, unsigned short>( in, buffer, np,
+        []( unsigned int v ){ return (unsigned short)( v >> 16 ); } );
+    }
+  }
+
+  // Scale up to 32 bit
+  else if( bpc == 32 ){
+
+    if( in.bpc == 8 ){
+      map_samples<unsigned char, unsigned int>( in, buffer, np,
+        []( unsigned char v ){ return (unsigned int)v * 16843009u; } );
+    }
+    else{
+      map_samples<unsigned short, unsigned int>( in, buffer, np,
+        []( unsigned short v ){ return (unsigned int)v * 65537u; } );
+    }
+  }
+
+  // Scale down to 8 bit
+  else{
+
+    if( in.bpc == 16 ){
+      map_samples<unsigned short, unsigned char>( in, buffer, np,
+        []( unsigned short v ){ return (unsigned char)( v >> 8 ); } );
+    }
+    else{
+      map_samples<unsigned int, unsigned char>( in, buffer, np,
+        []( unsigned int v ){ return (unsigned char)( v >> 24 ); } );
+    }
+  }
+
+  // Free the original buffer using RawTile's storage-aware deallocator
+  if( in.memoryManaged ) in.deallocate( in.data );
+
+  // Transfer ownership of the new buffer to the input tile
+  in.data = out.data;
+  in.bpc = bpc;
+  in.sampleType = sampleType;
+  in.dataLength = out.capacity;
+  in.capacity = out.capacity;
   in.memoryManaged = true;
-  in.bpc = 8;
+
+  out.memoryManaged = false;
+}
+
+
+
+// Function to apply a contrast adjustment and quantize to the target bit depth
+void Transform::contrast_and_quantize( RawTile& in, float contrast, unsigned int bpc, SampleType sample_type ){
+
+  // Check input data
+  if( !in.valid() ) return;
+  if( bpc != 8 && bpc != 16 && bpc != 32 ) return;
+
+  // Floating point output keeps the normalized samples as floats. Only the
+  // contrast adjustment is applied; there is no quantization step.
+  if( sample_type == SampleType::FLOATINGPOINT ){
+    if( bpc != 32 || in.sampleType != SampleType::FLOATINGPOINT ) return;
+
+    const uint64_t np = (uint64_t) in.width * in.height * in.channels;
+    map_samples<float, float>( in, (unsigned char*)in.data, np,
+      [contrast]( float v ){ return (float)clamp01( v * contrast ); } );
+
+    in.bpc = 32;
+    in.sampleType = SampleType::FLOATINGPOINT;
+    return;
+  }
+
+  if( in.sampleType != SampleType::FLOATINGPOINT ) return;
+
+  const uint64_t np = (uint64_t) in.width * in.height * in.channels;
+
+  // Make sure our byte length does not exceed uint32_t capacity
+  const uint64_t bytes_per_sample = bpc / 8;
+  if( np > std::numeric_limits<uint32_t>::max() / bytes_per_sample ) return;
+
+  // Allocate our output using the target storage type
+  RawTile out( 0, 0, 0, 0, in.width, in.height, in.channels, bpc );
+  out.allocate();
+  unsigned char* buffer = (unsigned char*) out.data;
+
+  if( bpc == 8 ){
+    const float maxval = 255.0f;
+    const float cmax = maxval * contrast;
+    map_samples<float, unsigned char>( in, buffer, np,
+      [maxval, cmax]( float v ){
+        const float x = v * cmax;
+        return (unsigned char)( x >= maxval ? maxval : x > 0.0f ? x + 0.5f : 0.0f );
+      } );
+  }
+  else if( bpc == 16 ){
+    const float maxval = 65535.0f;
+    const float cmax = maxval * contrast;
+    map_samples<float, unsigned short>( in, buffer, np,
+      [maxval, cmax]( float v ){
+	const float x = v * cmax;
+	return (unsigned short)( x >= maxval ? maxval : x > 0.0f ? x + 0.5f : 0.0f );
+      });
+  }
+  else{
+    const double maxval = 4294967295.0;
+    const double cmax = maxval * contrast;
+    map_samples<float, unsigned int>( in, buffer, np,
+      [maxval, cmax]( float v ){
+	const double x = (double)v * cmax;
+	return (unsigned int)( x >= maxval ? maxval : x > 0.0 ? x + 0.5 : 0.0 );
+      });
+  }
+
+  // Free the original buffer using RawTile's storage-aware deallocator
+  if( in.memoryManaged ) in.deallocate( in.data );
+
+  // Transfer ownership of the new buffer to the input tile
+  in.data = out.data;
+  in.bpc = bpc;
   in.sampleType = SampleType::FIXEDPOINT;
-  in.dataLength = (uint32_t) np;
-  in.capacity = (uint32_t) np;
+  in.dataLength = out.capacity;
+  in.capacity = out.capacity;
+  in.memoryManaged = true;
+
+  out.memoryManaged = false;
 }
 
 
@@ -761,6 +940,8 @@ void Transform::contrast( RawTile& in, float contrast ){
 // Gamma correction (exponential transform): out = in * exp(g)
 void Transform::gamma( RawTile& in, float g ){
 
+  // Check input validity
+  if( !in.valid() ) return;
   if( g == 1.0 ) return;
 
   const uint64_t np = (uint64_t) in.width * in.height * in.channels;
@@ -782,6 +963,9 @@ void Transform::gamma( RawTile& in, float g ){
 
 // Apply log transform: out = c log( 1 + in )
 void Transform::log( RawTile& in ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   // Need to handle input scale appropriately - log between 0-1 more linear than 0-255
   // - assume only 8 bit output for now
@@ -805,8 +989,91 @@ void Transform::log( RawTile& in ){
 
 
 
+template<typename T> static void rotate_typed( RawTile& in, int angle ){
+
+  const uint64_t width = in.width;
+  const uint64_t height = in.height;
+  const uint64_t channels = in.channels;
+  const uint64_t pixels = width * height;
+
+  T* data = (T*) in.data;
+
+  if( angle == 180 ){
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( pixels > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t i=0; i<pixels/2; i++ ){
+	T* a = data + i*channels;
+	T* b = data + (pixels-1-i)*channels;
+	for( uint64_t k=0; k<channels; k++ ){
+	  T tmp = a[k];
+	  a[k] = b[k];
+	  b[k] = tmp;
+	}
+    }
+    return;
+  }
+
+  if( angle != 90 && angle != 270 ) return;
+
+  T* buffer = new T[pixels*channels];
+
+  if( angle == 90 ){
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( pixels > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t i=0; i<width; i++ ){
+	uint64_t n = i*height*channels;
+	for( uint64_t jj=0; jj<height; jj++ ){
+	  uint64_t j = height-1-jj;
+	  uint64_t index = (width*j + i)*channels;
+	  for( uint64_t k=0; k<channels; k++ ){
+	    buffer[n++] = data[index+k];
+	  }
+	}
+    }
+  }
+  else{
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( pixels > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t ii=0; ii<width; ii++ ){
+	uint64_t i = width-1-ii;
+	uint64_t n = ii*height*channels;
+	for( uint64_t j=0; j<height; j++ ){
+	  uint64_t index = (width*j + i)*channels;
+	  for( uint64_t k=0; k<channels; k++ ){
+	    buffer[n++] = data[index+k];
+	  }
+	}
+    }
+  }
+
+  if( in.memoryManaged ) in.deallocate( in.data );
+  in.data = buffer;
+
+  // Update metadata
+  in.memoryManaged = true;
+  in.capacity = (uint32_t)( pixels * channels * sizeof(T) );
+  in.dataLength = in.capacity;
+
+  unsigned int tmp = in.height;
+  in.height = in.width;
+  in.width = tmp;
+}
+
+
 // Rotation function
-void Transform::rotate( RawTile& in, float angle=0.0 ){
+void Transform::rotate( RawTile& in, float angle ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   // Normalize to [0,360] before converting to int
   if( !isfinite(angle) ) return;
@@ -823,120 +1090,71 @@ void Transform::rotate( RawTile& in, float angle=0.0 ){
   // Currently implemented only for rectangular rotations
   if( rotation % 90 == 0 && rotation % 360 != 0 ){
 
-    // Allocate memory for our temporary buffer - rotate function only ever operates on 8bit data
-    void *buffer = new unsigned char[(uint64_t)in.width*in.height*in.channels];
-
-    // Rotate 90
-    if( rotation % 360 == 90 ){
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-      for( unsigned int i=0; i < in.width; i++ ){
-	unsigned int n = i*in.height*in.channels;
-	for( int j=in.height-1; j>=0; j-- ){
-	  unsigned int index = (in.width*j + i)*in.channels;
-	  for( int k=0; k < in.channels; k++ ){
-	    ((unsigned char*)buffer)[n++] = ((unsigned char*)in.data)[index+k];
-	  }
-	}
-      }
-    }
-
-    // Rotate 270
-    else if( rotation % 360 == 270 ){
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-      for( int i=in.width-1; i>=0; i-- ){
-	unsigned int n = (in.width-1-i)*in.height*in.channels;
-	for( unsigned int j=0; j<in.height; j++ ){
-	  unsigned int index = (in.width*j + i)*in.channels;
-	  for( int k=0; k < in.channels; k++ ){
-	    ((unsigned char*)buffer)[n++] = ((unsigned char*)in.data)[index+k];
-	  }
-	}
-      }
-    }
-
-    // Rotate 180
-    else if( rotation % 360 == 180 ){
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-      for( int i=(in.width*in.height)-1; i >= 0; i-- ){
-	unsigned int index  = i * in.channels;
-	unsigned int oindex = (in.width*in.height - 1 - i) * in.channels;
-	for( int k=0; k < in.channels; k++ ){
-	  ((unsigned char*)buffer)[oindex+k] = ((unsigned char*)in.data)[index+k];
-	}
-      }
-    }
-
-    // Delete old data buffer
-    if( in.memoryManaged ) in.deallocate( in.data );
-
-    // Assign new data to Rawtile
-    in.data = buffer;
-
-    // Update RawTile metadata
-    in.memoryManaged = true;
-    in.capacity = (uint32_t)( (uint64_t) in.width * in.height * in.channels );
-    in.dataLength = in.capacity;
-
-    // For 90 and 270 rotation swap width and height
-    if( rotation % 180 == 90 ){
-      unsigned int tmp = in.height;
-      in.height = in.width;
-      in.width = tmp;
-    }
+    // Dispatch to appropriate templated version
+    DISPATCH_TYPED( in, rotate_typed, rotation );
   }
 }
 
 
 
-// Convert colour to grayscale using the conversion formula:
-//   Luminance = 0.2126*R + 0.7152*G + 0.0722*B
-// Note that we don't linearize before converting
-void Transform::greyscale( RawTile& rawtile ){
+// Convert colour to grayscale using Rec.601 weights:
+//   Luminance = 0.299*R + 0.587*G + 0.114*B
+// Note that we don't linearize before converting. The integer weights are
+// scaled by 2^22, so the result stays in the same range as the input for any
+// fixed-point bit depth.
+template<typename T> static void greyscale_typed( RawTile& rawtile ){
 
-  if( rawtile.bpc != 8 || rawtile.channels != 3 ) return;
-
-  const uint64_t np = (uint64_t) rawtile.width * rawtile.height;
+  uint64_t np = (uint64_t) rawtile.width * rawtile.height;
   if( np > std::numeric_limits<uint32_t>::max() ) return;
-  unsigned char* buffer = new unsigned char[np];
 
-  // Calculate using fixed-point arithmetic
-  //  - benchmarks to around 25% faster than floating point
+  T* buffer = new T[np];
+  const T* data = (const T*) rawtile.data;
+
 #if defined(__ICC) || defined(__INTEL_COMPILER)
 #pragma ivdep
 #elif defined(_OPENMP)
 #pragma omp parallel for if( rawtile.width*rawtile.height > PARALLEL_THRESHOLD )
 #endif
   for( uint64_t i=0; i<np; i++ ){
-    unsigned int n = i*rawtile.channels;
-    unsigned char R = ((unsigned char*)rawtile.data)[n++];
-    unsigned char G = ((unsigned char*)rawtile.data)[n++];
-    unsigned char B = ((unsigned char*)rawtile.data)[n++];
-    buffer[i] = (unsigned char)( ( 1254097*R + 2462056*G + 478151*B ) >> 22 );
+    const uint64_t n = i*3;
+    if( std::is_floating_point<T>::value ){
+	float R = (float)data[n];
+	float G = (float)data[n+1];
+	float B = (float)data[n+2];
+	if( R != R ) R = 0.0f;
+	if( G != G ) G = 0.0f;
+	if( B != B ) B = 0.0f;
+	buffer[i] = (T)( 0.299f*R + 0.587f*G + 0.114f*B );
+    }
+    else{
+	const uint64_t R = data[n];
+	const uint64_t G = data[n+1];
+	const uint64_t B = data[n+2];
+	buffer[i] = (T)( ( 1254097ULL*R + 2462056ULL*G + 478151ULL*B + (1ULL<<21) ) >> 22 );
+    }
   }
 
-  // Delete our old data buffer and instead point to our grayscale data
   if( rawtile.memoryManaged ) rawtile.deallocate( rawtile.data );
   rawtile.data = (void*) buffer;
 
-  // Update our number of channels and data length
   rawtile.memoryManaged = true;
   rawtile.channels = 1;
-  rawtile.capacity = (uint32_t) np;
-  rawtile.dataLength = rawtile.capacity;
+  rawtile.dataLength = (uint32_t)( np * sizeof(T) );
+  rawtile.capacity = rawtile.dataLength;
 }
 
+
+void Transform::greyscale( RawTile& rawtile ){
+
+  // Check input validity
+  if( !rawtile.valid() ) return;
+  if( rawtile.channels != 3 ) return;
+
+  if( rawtile.bpc == 32 && rawtile.sampleType == SampleType::FLOATINGPOINT ) greyscale_typed<float>( rawtile );
+  else if( rawtile.bpc == 32 ) greyscale_typed<unsigned int>( rawtile );
+  else if( rawtile.bpc == 16 ) greyscale_typed<unsigned short>( rawtile );
+  else if( rawtile.bpc == 8 ) greyscale_typed<unsigned char>( rawtile );
+}
 
 
 // Apply twist or channel recombination to colour or multi-channel image.
@@ -945,6 +1163,9 @@ void Transform::greyscale( RawTile& rawtile ){
 // represents the columns and maps to the raw data and should contain as many
 // values as there are channels in the raw input data
 void Transform::twist( RawTile& rawtile, const vector< vector<float> >& matrix ){
+
+  // Check input validity
+  if( !rawtile.valid() ) return;
 
   const uint64_t np = (uint64_t) rawtile.width * rawtile.height;
 
@@ -1008,7 +1229,7 @@ void Transform::twist( RawTile& rawtile, const vector< vector<float> >& matrix )
     rawtile.memoryManaged = true;
     rawtile.data = output;
     rawtile.channels = output_channels;
-    rawtile.dataLength = (uint32_t)( np * rawtile.channels * (rawtile.bpc/8) );
+    rawtile.dataLength = (uint32_t)( np * rawtile.channels * sizeof(float) );
     rawtile.capacity = rawtile.dataLength;
   }
 
@@ -1018,238 +1239,363 @@ void Transform::twist( RawTile& rawtile, const vector< vector<float> >& matrix )
 
 // Flatten a multi-channel image to a given number of bands by simply stripping
 // away extra bands
-void Transform::flatten( RawTile& in, int bands ){
+template<typename T> static void flatten_typed( RawTile& in, int bands ){
 
-  // We cannot increase the number of channels
-  if( bands >= in.channels ) return;
-
-  const uint64_t np = (uint64_t) in.width * in.height;
+  uint64_t np = (uint64_t) in.width * in.height;
   uint64_t ni = 0;
   uint64_t no = 0;
-  unsigned int gap = in.channels - bands;
+  uint64_t gap = in.channels - bands;
+  T* data = (T*) in.data;
 
-  // Simply loop through assigning to the same buffer
   for( uint64_t i=0; i<np; i++ ){
     for( int k=0; k<bands; k++ ){
-      ((unsigned char*)in.data)[ni++] = ((unsigned char*)in.data)[no++];
+	data[ni++] = data[no++];
     }
     no += gap;
   }
 
   in.channels = bands;
-  in.dataLength = ni * (in.bpc/8);
-  // Note that we haven't changed our data buffer, so no change in capacity
+  in.dataLength = (uint32_t)( ni * sizeof(T) );
 }
 
+
+void Transform::flatten( RawTile& in, int bands ){
+
+  // Check input validity 
+  if( !in.valid() ) return;
+  if( bands >= in.channels ) return;
+
+  DISPATCH_TYPED( in, flatten_typed, bands );
+}
+
+
+
+template<typename T> static void flip_typed( RawTile& rawtile, int orientation ){
+
+  T* data = (T*) rawtile.data;
+  const uint64_t width = rawtile.width;
+  const uint64_t height = rawtile.height;
+  const uint64_t channels = rawtile.channels;
+  const uint64_t row_samples = width * channels;
+  const uint64_t pixels = width * height;
+
+  if( orientation == 2 ){
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( pixels > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t y=0; y<height/2; y++ ){
+      T* row_a = data + y*row_samples;
+      T* row_b = data + (height-1-y)*row_samples;
+      for( uint64_t i=0; i<row_samples; i++ ){
+	T tmp = row_a[i];
+	row_a[i] = row_b[i];
+	row_b[i] = tmp;
+      }
+    }
+  }
+  else{
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( pixels > PARALLEL_THRESHOLD )
+#endif
+    for( uint64_t y=0; y<height; y++ ){
+      T* row = data + y*row_samples;
+      for( uint64_t x=0; x<width/2; x++ ){
+	T* left = row + x*channels;
+	T* right = row + (width-1-x)*channels;
+	for( uint64_t k=0; k<channels; k++ ){
+	  T tmp = left[k];
+	  left[k] = right[k];
+	  right[k] = tmp;
+	}
+      }
+    }
+  }
+}
 
 
 // Flip image in horizontal or vertical direction (0=horizontal,1=vertical)
 void Transform::flip( RawTile& rawtile, int orientation ){
 
-  const uint64_t np = (uint64_t) rawtile.width * rawtile.height * rawtile.channels;
-  if( np > std::numeric_limits<uint32_t>::max() ) return;
-  unsigned char* buffer = new unsigned char[np];
+  // Check input validity
+  if( !rawtile.valid() ) return;
 
-  // Vertical
-  if( orientation == 2 ){
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( rawtile.width*rawtile.height > PARALLEL_THRESHOLD )
-#endif
-    for( int j=rawtile.height-1; j>=0; j-- ){
-      uint32_t n = (uint32_t) (rawtile.height-1-j)*rawtile.width*rawtile.channels;
-      for( unsigned int i=0; i<rawtile.width; i++ ){
-        uint32_t index = (uint32_t) (rawtile.width*j + i)*rawtile.channels;
-        for( int k=0; k<rawtile.channels; k++ ){
-          buffer[n++] = ((unsigned char*)rawtile.data)[index++];
-        }
-      }
-    }
-  }
-  // Horizontal
-  else{
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( rawtile.width*rawtile.height > PARALLEL_THRESHOLD )
-#endif
-    for( unsigned int j=0; j<rawtile.height; j++ ){
-      uint32_t n = (uint32_t) j*rawtile.width*rawtile.channels;
-      for( int i=rawtile.width-1; i>=0; i-- ){
-        uint32_t index = (uint32_t) (rawtile.width*j + i)*rawtile.channels;
-        for( int k=0; k<rawtile.channels; k++ ){
-	  buffer[n++] = ((unsigned char*)rawtile.data)[index++];
-        }
-      }
-    }
-  }
-
-  // Delete our old data buffer and instead point to our new buffer
-  if( rawtile.memoryManaged ) rawtile.deallocate( rawtile.data );
-  rawtile.data = (void*) buffer;
-
-  // Update metadata
-  rawtile.memoryManaged = true;
-  rawtile.capacity = (uint32_t) np;
-  rawtile.dataLength = rawtile.capacity;
+  DISPATCH_TYPED( rawtile, flip_typed, orientation );
 }
 
 
 
-// Calculate histogram of an image
-//  - Only calculate for 8 bits and a single histogram for all channels
-vector<unsigned int> Transform::histogram( RawTile& in, const vector<float>& max, const vector<float>& min ){
+// Calculate a 12 bit histogram of an image: single histogram calculated for all channels using channel average
+// Note that percentile results are approximate for saturated bins
+//
+// Binning space: floating point samples are normalized through min/max before
+// binning, while fixed point samples are binned directly on the raw full-range
+// sample scale [0, 2^bpc-1] (see Histogram::fixedSampleToBin). The raw fixed
+// space is self-consistent with Transform::equalize/Transform::binary, which
+// read the CDF in exactly the same space. However, for a fixed source carrying
+// non-full-range min/max metadata (e.g. TIFF SMin/SMax tags), a request that
+// goes through normalize() (floatProcessing) converts the tile to floating
+// point while the CDF remains in raw fixed space, so the normalized positions
+// read past the last deposited bin and highlights collapse toward white.
+// This divergence is accepted: the raw space is correct for the dominant cases
+// (metadata-less scans, all 8-bit sources and every unprocessed path), and a
+// single thumbnail histogram cannot simultaneously serve raw and normalized
+// spaces when min/max differ from the full range.
+Histogram Transform::histogram( const RawTile& in, const vector<float>& max, const vector<float>& min ){
 
-  // An 8 bit (256 level) histogram should be sufficient
-  if( in.bpc > 8 ){
-    this->normalize( in, max, min );
-    this->contrast( in, 1.0 );
-  }
+  Histogram hist;
+  hist.bits = Histogram::DEFAULT_BITS;
+  hist.counts.assign( (size_t)1 << hist.bits, 0 );
 
-  // Initialize our vector to zero - note that we use a single histogram for all channels
-  vector<unsigned int> histogram( (1<<in.bpc), 0 );
+  const uint64_t pixels = (uint64_t) in.width * in.height;
+  if( !in.valid() ) return hist;
 
-  // Fill our histogram - for color or multiband images, use channel average
-  const uint64_t np = (uint64_t) in.width * in.height;
-  for( uint64_t n=0; n<np; n++ ){
-    float value = 0.0f;
+  const unsigned int bins = hist.bins();
+  const uint64_t npc = (uint64_t) in.channels;
+  const bool floating = in.sampleType == SampleType::FLOATINGPOINT;
 
-    // For color or multiband images, use channel average
-    for( int k=0; k<in.channels; k++ ){
-      value += (float)(((unsigned char*)in.data)[n*in.channels + k]);
+  for( uint64_t n=0; n<pixels; n++ ){
+    unsigned int bin = 0;
+    const uint64_t base = n * npc;
+
+    if( floating ){
+      const float* data = (const float*) in.data;
+      double value = 0.0;
+      for( uint64_t k=0; k<npc; k++ ){
+	float v = data[base+k];
+	const float minc = (size_t)k < min.size() ? min[k] : 0.0f;
+	const float maxc = (size_t)k < max.size() ? max[k] : 1.0f;
+	const float diff = maxc - minc;
+	// NaN is no-data: anchor it at the bottom of the range and then normalize
+	// it, so it lands on bin 0 (normalized 0), exactly as normalize() maps NaN
+	// to output value 0. A bare 0.0f would sit mid-range whenever min is
+	// negative (e.g. [-1,1]).
+	// Infinities are left to clamp to 0/1 below.
+	if( fabs(diff) > 1e-30f ){
+	  if( v != v ) v = minc;      // map NaN to the bottom of the range
+	  v = (v - minc) / diff;      // ... then normalize it to 0 (bin 0)
+	}
+	else v = 0.0f;
+	value += std::max( 0.0f, std::min( 1.0f, v ) );
+      }
+      value /= (double) npc;
+      bin = Histogram::clampBin( (unsigned int) floor( value * (bins - 1) ), bins );
     }
-    value = round( value/(float)in.channels );
+    else{
+      double value = 0.0;
+      if( in.bpc <= 8 ){
+	const unsigned char* data = (const unsigned char*) in.data;
+	for( uint64_t k=0; k<npc; k++ ) value += data[base+k];
+      }
+      else if( in.bpc == 16 ){
+	const unsigned short* data = (const unsigned short*) in.data;
+	for( uint64_t k=0; k<npc; k++ ) value += data[base+k];
+      }
+      else if( in.bpc == 32 ){
+	const unsigned int* data = (const unsigned int*) in.data;
+	for( uint64_t k=0; k<npc; k++ ) value += data[base+k];
+      }
+      // Any other depth is invalid: leave value at 0.0 so the sample falls on
+      // bin 0 (no-data) instead of reading the buffer as the wrong type
+      value /= (double) npc;
+      bin = Histogram::fixedSampleToBin( value, in.bpc, bins );
+    }
 
-    // Update histogram
-    histogram[(unsigned int)value]++;
+    if( hist.counts[bin] < std::numeric_limits<uint16_t>::max() ){
+      ++hist.counts[bin];
+      ++hist.total;
+    }
+    else hist.saturated = true;
   }
 
-  return histogram;
+  return hist;
 }
 
 
 
 // Calculate the threshold for binary image segmentation using Otsu's method
-unsigned char Transform::threshold( vector<unsigned int>& histogram ){
+float Transform::threshold( const Histogram& histogram ){
 
-  const unsigned int bits = histogram.size();
+  if( histogram.empty() ) return 0.0f;
+
+  const unsigned int bins = histogram.bins();
+  const uint64_t maxBin = histogram.maxBin();
+  if( maxBin == 0 ) return 0.0f;
 
   // Calculate sum
-  float sum = 0.0, sumb = 0.0;
-  uint64_t np = 0;
-  for( uint32_t n=0; n<bits; n++ ){
-    np += histogram[n];
-    sum += (float)n * histogram[n];
+  double sum = 0.0;
+  double np = (double) histogram.total;
+  for( unsigned int n=0; n<bins; n++ ){
+    sum += (double)n * histogram.counts[n];
   }
+  if( np <= 0.0 ){
+    for( unsigned int n=0; n<bins; n++ ) np += histogram.counts[n];
+  }
+  if( np <= 0.0 ) return 0.0f;
 
   // Calculate threshold
-  float wb = 0.0, wf = 0.0, mb = 0.0, mf = 0.0, max = 0.0;
-  unsigned char otsu = 0;
-  for( unsigned int n=0; n<bits; n++ ){
-    wb += histogram[n];
-    if( wb == 0.0 ) continue;
+  double wb = 0.0, wf = 0.0, mb = 0.0, mf = 0.0, sumb = 0.0, max = 0.0;
+  unsigned int otsu = 0;
+  for( unsigned int n=0; n<bins; n++ ){
+    wb += histogram.counts[n];
+    if( wb <= 0.0 ) continue;
 
     wf = np - wb;
-    if( wf == 0.0 ) break;
+    if( wf <= 0.0 ) break;
 
-    sumb += (float) n * histogram[n];
+    sumb += (double) n * histogram.counts[n];
     mb = sumb / wb;
     mf = (sum-sumb) / wf;
-    float diff = wb * wf * (mb-mf) * (mb-mf);
+    const double diff = wb * wf * (mb-mf) * (mb-mf);
 
-    if( diff > max ){
-      otsu = (unsigned char) n;
+    // Keep the LAST maximal bin on ties (>= rather than >): for a bimodal
+    // histogram separated by an empty gap every split across the gap maximizes
+    // the between-class variance, and the first maximal bin sits on (or inside)
+    // the lower mode, yielding threshold 0 and an all-white binary() output.
+    // The top of the gap classifies the lower mode as background.
+    if( diff >= max ){
+      otsu = n;
       max = diff;
     }
   }
-  return otsu;
+
+  // Return a normalized threshold so that binary() can scale it to any output type
+  return (float)( (double)otsu / (double)maxBin );
 }
 
 
 
-// Apply threshold to create binary image
-void Transform::binary( RawTile &in, unsigned char threshold ){
+template<typename T> static void binary_typed( RawTile& in, float threshold ){
 
-  // Only apply to 8 bit images
-  if( in.bpc != 8 ) return;
-
-  // First make sure our image is greyscale
-  this->greyscale( in );
-
-  const uint64_t np = (uint64_t) in.width * in.height;
-
-#if defined(__ICC) || defined(__INTEL_COMPILER)
-#pragma ivdep
-#elif defined(_OPENMP)
-#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
-#endif
-  for( uint64_t i=0; i<np; i++ ){
-    ((unsigned char*)in.data)[i] = ( ((unsigned char*)in.data)[i] < threshold ? (unsigned char)0 : (unsigned char)255 );
-  }
-}
-
-
-
-void Transform::equalize( RawTile& in, vector<unsigned int>& histogram ){
-
+  const bool floating = std::is_floating_point<T>::value;
+  const double maxval = floating ? 1.0 : (double)std::numeric_limits<T>::max();
+  const double scaled = (double) threshold * maxval;
+  // Round to the nearest sample for fixed-point types: truncation would turn a
+  // threshold of 16/4095 (0.996 of an 8-bit sample) into t = 0 and bleach the
+  // image to all-white. Floating point input keeps the exact threshold.
+  const T t = floating ? (T)scaled : (T)( scaled + 0.5 );
   uint64_t np = (uint64_t) in.width * in.height;
+  T* data = (T*) in.data;
 
-  // Number of levels in our histogram
-  const unsigned int bits = histogram.size();
-
-  // Find first non-zero bin
-  unsigned int n0 = 0;
-  while( n0 < bits && histogram[n0] == 0 ) ++n0;
-
-  // Empty histogram - nothing to equalize
-  if( n0 == bits ) return;
-
-  // Calculate cumulative histogram using integer counts.
-  uint32_t *cdf = new uint32_t[bits];
-  cdf[0] = histogram[0];
-  for( unsigned int i=1; i<bits; i++ ){
-    cdf[i] = cdf[i-1] + (uint32_t) histogram[i];
-  }
-
-  const uint32_t cdfmin = cdf[n0];
-  const uint32_t denominator = cdf[bits-1] - cdfmin;
-  const unsigned char grey = (unsigned char)( bits / 2 );
-
-  // Build the lookup table once rather than clamp each mapped pixel.
-  unsigned char *lut = new unsigned char[bits];
-  for( unsigned int i=0; i<bits; i++ ){
-    // Constant-valued image: equalization is undefined, use grey
-    if( denominator == 0 ) lut[i] = grey;
-    else if( cdf[i] <= cdfmin ) lut[i] = 0;
-    else{
-      const double mapped = (double)(cdf[i] - cdfmin) * (bits - 1) / denominator;
-      lut[i] = (unsigned char) round( mapped );
-    }
-  }
-
-  // Map image through cumulative histogram
 #if defined(__ICC) || defined(__INTEL_COMPILER)
 #pragma ivdep
 #elif defined(_OPENMP)
 #pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
 #endif
   for( uint64_t i=0; i<np; i++ ){
-    for( int j=0; j<in.channels; j++ ){
-      uint64_t index = (uint64_t) i*in.channels + j;
-      unsigned int value = (unsigned int) (((unsigned char*)in.data)[index]);
-      ((unsigned char*)in.data)[index] = lut[value];
+    if( floating && data[i] != data[i] ) data[i] = (T)0;   // NaN -> no data
+    else data[i] = ( data[i] < t ? (T)0 : (T)maxval );
+  }
+}
+
+
+void Transform::binary( RawTile &in, float threshold ){
+
+  // Check input validity
+  if( !in.valid() ) return;
+
+  // Convert to greyscale if necessary
+  if( in.channels == 3 ) this->greyscale( in );
+  if( in.channels != 1 ) return;
+
+  DISPATCH_TYPED( in, binary_typed, threshold );
+}
+
+
+
+// Map an image through the histogram CDF. The histogram can be coarser than
+// the output image, so interpolate within a bin to avoid visible banding.
+template<typename T>
+static void equalize_typed( RawTile& in, const Histogram& hist,
+		       const vector<double>& cdf, double cdfmin, double denominator ){
+
+  const unsigned int bins = hist.bins();
+  const uint64_t np = (uint64_t) in.width * in.height * in.channels;
+  const bool floating = std::is_floating_point<T>::value;
+  const double maxOutput = floating ? 1.0 : (double)std::numeric_limits<T>::max();
+  const double scale = maxOutput / denominator;
+  T* data = (T*) in.data;
+
+#if defined(__ICC) || defined(__INTEL_COMPILER)
+#pragma ivdep
+#elif defined(_OPENMP)
+#pragma omp parallel for if( in.width*in.height > PARALLEL_THRESHOLD )
+#endif
+  for( uint64_t i=0; i<np; i++ ){
+
+    double pos;
+    if( floating ){
+	const float v = isfinite( (float)data[i] ) ? (float)data[i] : 0.0f;
+	const float clamped = std::max( 0.0f, std::min( 1.0f, v ) );
+	pos = (double)clamped * (bins - 1);
     }
+    else{
+	pos = Histogram::fixedSampleToBinPos( (double)data[i], in.bpc, bins );
+    }
+
+    unsigned int b0 = (unsigned int) floor( pos );
+    if( b0 >= bins ) b0 = bins - 1;
+    double frac = pos - (double)b0;
+    if( frac < 0.0 ) frac = 0.0;
+    else if( frac > 1.0 ) frac = 1.0;
+
+    double cv = cdf[b0];
+    if( b0 + 1 < bins ) cv += frac * (cdf[b0+1] - cdf[b0]);
+
+    double mapped = (cv - cdfmin) * scale;
+    if( mapped < 0.0 ) mapped = 0.0;
+    else if( mapped > maxOutput ) mapped = maxOutput;
+
+    // mapped is clamped to [0, maxOutput] above, so round-half-up via
+    // add-then-truncate is exact and avoids the scalar round() call that
+    // would block SIMD vectorization of this loop
+    data[i] = floating ? (T)mapped : (T)( mapped + 0.5 );
+  }
+}
+
+
+
+void Transform::equalize( RawTile& in, const Histogram& histogram ){
+
+  // Check input validity
+  if( !in.valid() ) return;
+  if( histogram.empty() ) return;
+
+  const unsigned int bins = histogram.bins();
+  if( bins == 0 ) return;
+
+  // Calculate the cumulative distribution from the histogram
+  vector<double> cdf( bins );
+  double acc = 0.0;
+  for( unsigned int i=0; i<bins; i++ ){
+    acc += histogram.counts[i];
+    cdf[i] = acc;
   }
 
-  delete[] cdf;
-  delete[] lut;
+  // Find the first non-empty bin
+  unsigned int n0 = 0;
+  while( n0 < bins && histogram.counts[n0] == 0 ) ++n0;
+  if( n0 == bins ) return;
+
+  const double cdfmin = cdf[n0];
+  const double denominator = cdf[bins-1] - cdfmin;
+
+  // Constant-valued images have no meaningful equalization
+  if( denominator <= 0.0 ) return;
+
+  DISPATCH_TYPED( in, equalize_typed, histogram, cdf, cdfmin, denominator );
 }
 
 
 
 // Apply convolution kernel to image
 void Transform::convolution( RawTile& in, const vector<float>& kernel ){
+
+  // Check input validity
+  if( !in.valid() ) return;
 
   float* data = (float*) in.data;
 
@@ -1306,7 +1652,7 @@ void Transform::convolution( RawTile& in, const vector<float>& kernel ){
 
   // Update metadata
   in.memoryManaged = true;
-  in.capacity = (uint32_t) ( np << 2 );  // Multiply by 4 for float
+  in.capacity = (uint32_t)( np * sizeof(float) );
   in.dataLength = in.capacity;
 }
 
@@ -1318,6 +1664,9 @@ vector<float> Transform::mean( const RawTile& in ){
   // Create vector and initialize values to zero
   vector<float> mean( in.channels, 0 );
 
+  // Check input validity: return empty vector
+  if( !in.valid() ) return mean;
+  
   const uint64_t np = (uint64_t) in.width * in.height * in.channels;
   const uint64_t pixels = (uint64_t) in.width * in.height;
 
@@ -1340,7 +1689,6 @@ vector<float> Transform::mean( const RawTile& in ){
 
   return mean;
 }
-
 
 
 // Calculate covariance between channels
@@ -1459,7 +1807,7 @@ void Transform::decorrelation( RawTile& in, const vector<vector<float>>& eigenve
                                const vector<float>& mean, const vector<float>& covariance ){
 
   // Basic sanity check – data must exist and there must be at least one channel
-  if( !in.data || in.channels <= 0 ) return;
+  if( !in.valid() ) return;
   if( in.sampleType != SampleType::FLOATINGPOINT || in.bpc != 32 ) return;
 
   const int channels = in.channels;
@@ -1569,7 +1917,7 @@ void Transform::decorrelation( RawTile& in, const vector<vector<float>>& eigenve
 void Transform::pca( RawTile& in, const vector<vector<float>>& eigenvectors, const vector<float>& mean ){
 
   // Make sure we have valid image data and eigen values / vectors
-  if( !in.data || in.channels <= 0 ) return;
+  if( !in.valid() ) return;
   if( in.sampleType != SampleType::FLOATINGPOINT || in.bpc != 32 ) return;
   if( eigenvectors.size() < 2 || eigenvectors[0].empty() || eigenvectors[1].empty() ) return;
 

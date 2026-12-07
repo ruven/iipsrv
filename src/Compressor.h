@@ -38,6 +38,13 @@ class Compressor {
   /// Whether compression level is default or has been set manually
   bool default_quality;
 
+  /// Encoded output depth override for the current request
+  /** 0 means encode at the tile's native bit depth. Encoders store the requested
+      depth for non-standard depths not supported by Rawtile (e.g. 16 for 16 bit float output).
+      Only required for codecs that support such depths, such as TIFF and JXL
+   */
+  unsigned int bpc;
+
   /// Pointer to the header data for the output image
   unsigned char *header;
 
@@ -97,6 +104,7 @@ class Compressor {
   Compressor( int compressionLevel ) :
     Q( compressionLevel ),
     default_quality( true ),
+    bpc( 0 ),
     header( NULL ),
     header_size( 0 ),
     dpi_units( 0 ),
@@ -132,6 +140,10 @@ class Compressor {
 
 
   /// Set the physical output resolution
+  /** @param x horizontal dpi in physical units
+      @param y vertical dpi in physical units
+      @param dpi_units physical resolution units: 0 for unknown, 1 for dots/inch or 2 for dots/cm
+  */
   inline void setResolution( float x, float y, int units ){ dpi_x = x; dpi_y = y; dpi_units = units; };
 
 
@@ -144,9 +156,11 @@ class Compressor {
   /** @param embed Whether XMP metadata should be embedded */
   inline void embedXMPMetadata( const bool embed ){ this->embedXMP = embed; }
 
+
   /// Embed EXIF metadata
   /** @param embed Whether EXIF metadata should be embedded */
   inline void embedExifMetadata( const bool embed ){ this->embedEXIF = embed; }
+
 
   /// Set general metadata
   /** @param metadata Metadata list */
@@ -177,6 +191,14 @@ class Compressor {
     }
 
   };
+
+
+  /// Set the output bit depth for the current request
+  /** Codecs that can encode at a different depth from the in-memory sample
+      buffer (for example 16 bit float from float32 samples)
+      @param bpc encoded bit depth, or 0 to use the tile's bit depth
+  */
+  inline void setBitDepth( unsigned int bpc ) { this->bpc = bpc; };
 
 
   /// Set quality level
@@ -213,7 +235,7 @@ class Compressor {
   /// Compress an entire buffer of image data at once in one command
   /** @param t tile of image data
       @return number of bytes used
-   */
+  */
   virtual unsigned int Compress( RawTile& t ) { return 0; };
 
 
@@ -240,6 +262,44 @@ class Compressor {
   */
   virtual bool supportsBitDepth( unsigned int bpc, SampleType type = SampleType::FIXEDPOINT ) const {
     return bpc == 8 && type == SampleType::FIXEDPOINT;
+  }
+
+
+  /// Adjust bpc/sample type to the highest supported depth not exceeding the request
+  /** Keeps the requested sample type where possible. At 32 bits the other
+      sample type is tried at the same depth before moving to a lower depth.
+      There is deliberately no upgrade to a higher bit depth.
+  */
+  void closestSupportedBitDepth( unsigned int* bpc, SampleType* type ) const {
+    static const unsigned int depths[] = { 32, 16, 8 };
+    const unsigned int requested_bpc = *bpc;
+
+    for( unsigned int depth : depths ){
+      if( depth > requested_bpc ) continue;
+
+      if( depth == requested_bpc && supportsBitDepth( depth, *type ) ) return;
+
+      if( depth == 32 ){
+        const SampleType other = *type == SampleType::FLOATINGPOINT
+          ? SampleType::FIXEDPOINT
+          : SampleType::FLOATINGPOINT;
+
+        if( supportsBitDepth( 32, *type ) ){
+          *bpc = 32;
+          return;
+        }
+        if( supportsBitDepth( 32, other ) ){
+          *bpc = 32;
+          *type = other;
+          return;
+        }
+      }
+      else if( supportsBitDepth( depth, SampleType::FIXEDPOINT ) ){
+        *bpc = depth;
+        *type = SampleType::FIXEDPOINT;
+        return;
+      }
+    }
   }
 
 
