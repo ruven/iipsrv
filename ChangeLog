@@ -1,3 +1,9 @@
+08/12/2026:
+	- Updated AVIFCompressor to encapsulate encoding within a try / catch block to simplify
+	  and ensure memory cleanup in case of failure. Also added thread-count guard for older
+	  versions of libavif when using aom codec.
+
+
 07/12/2026:
 	- Added arbitrary output bit depth support. Now possible to request 8/16/32 bit output via
 	  IIP BPC command. For example BPC=16 outputs 16 bit data, BPC=32F 32 bit floating point.

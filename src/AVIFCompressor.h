@@ -61,7 +61,7 @@ class AVIFCompressor : public Compressor {
   /// Constructor
   /** @param quality AVIF compression level (range 0-100)
    */
-  AVIFCompressor( int quality ) : Compressor(quality), codec(AVIF_CODEC_CHOICE_AUTO) {};
+  AVIFCompressor( int quality ) : Compressor(quality), encoder(NULL), avif(NULL), codec(AVIF_CODEC_CHOICE_AUTO) {};
 
   /// Destructor
   ~AVIFCompressor() override {};

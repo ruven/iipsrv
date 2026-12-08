@@ -93,147 +93,149 @@ unsigned int AVIFCompressor::Compress( RawTile& rawtile ){
   avifResult OK;
   avifRWData output = AVIF_DATA_EMPTY;
 
-  // Initialize image structure
-  avifPixelFormat format = AVIF_PIXEL_FORMAT_YUV420;
+  try {
+
+    // Initialize image structure
+    avifPixelFormat format = AVIF_PIXEL_FORMAT_YUV420;
 
 #if AVIF_VERSION_MAJOR >= 1
-  // Use full 4:4:4 sampling for lossless
-  if( this->Q == -1 ) format = AVIF_PIXEL_FORMAT_YUV444;
+    // Use full 4:4:4 sampling for lossless
+    if( this->Q == -1 ) format = AVIF_PIXEL_FORMAT_YUV444;
 #endif
 
-  if( rawtile.channels == 1 ) format = AVIF_PIXEL_FORMAT_YUV400;
+    if( rawtile.channels == 1 ) format = AVIF_PIXEL_FORMAT_YUV400;
 
-  // AV1 supports a maximum of 12 bits per channel. For 16 bit input, keep the
-  // RGB input depth at 16 and let libavif rescale to 12 bits during the RGB to
-  // YUV conversion
-  const unsigned int output_depth = ( rawtile.bpc > 12 ) ? 12 : rawtile.bpc;
+    // AV1 supports a maximum of 12 bits per channel. For 16 bit input, keep the
+    // RGB input depth at 16 and let libavif rescale to 12 bits during the RGB to
+    // YUV conversion
+    const unsigned int output_depth = ( rawtile.bpc > 12 ) ? 12 : rawtile.bpc;
 
-  // Create our image structure
-  avif = avifImageCreate( (uint32_t) rawtile.width, (uint32_t) rawtile.height, (uint32_t) output_depth, format );
-  if( !avif ){
-    throw string( "AVIFCompressor :: avifImageCreate() error" );
-  }
+    // Create our image structure
+    avif = avifImageCreate( (uint32_t) rawtile.width, (uint32_t) rawtile.height, (uint32_t) output_depth, format );
+    if( !avif ) throw string( "AVIFCompressor :: avifImageCreate() error" );
 
-  // Use an identity matrix and full range for lossless colour images so that
-  // the RGB to YUV conversion is reversible without any rounding error
+    // Use an identity matrix and full range for lossless colour images so that
+    // the RGB to YUV conversion is reversible without any rounding error
 #if AVIF_VERSION_MAJOR >= 1
-  if( this->Q == -1 && rawtile.channels >= 3 ){
-    avif->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_IDENTITY;
-    avif->yuvRange = AVIF_RANGE_FULL;
-  }
+    if( this->Q == -1 && rawtile.channels >= 3 ){
+      avif->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_IDENTITY;
+      avif->yuvRange = AVIF_RANGE_FULL;
+    }
 #endif
 
-  avifRGBImage rgb;
-  avifRGBImageSetDefaults( &rgb, avif );
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults( &rgb, avif );
 
-  // avifRGBImageSetDefaults() uses the output AVIF image depth. The RGB input can have
-  // a different depth (for example 16 bit input encoded as 12 bit AVIF), so override it
-  rgb.depth = rawtile.bpc;
-  rgb.isFloat = AVIF_FALSE;
-
-
-  // Set channel layout
-  rgb.format = (rawtile.channels==4) ? AVIF_RGB_FORMAT_RGBA : AVIF_RGB_FORMAT_RGB;
+    // avifRGBImageSetDefaults() uses the output AVIF image depth. The RGB input can have
+    // a different depth (for example 16 bit input encoded as 12 bit AVIF), so override it
+    rgb.depth = rawtile.bpc;
+    rgb.isFloat = AVIF_FALSE;
 
 
-  // Monochrome single band input not directly supported - duplicate to 3 identical bands
-  if( rawtile.channels == 1 ) rawtile.triplicate();
+    // Set channel layout
+    rgb.format = (rawtile.channels==4) ? AVIF_RGB_FORMAT_RGBA : AVIF_RGB_FORMAT_RGB;
+
+
+    // Monochrome single band input not directly supported - duplicate to 3 identical bands
+    if( rawtile.channels == 1 ) rawtile.triplicate();
 
 #if AVIF_VERSION_MAJOR >= 1
-  rgb.chromaDownsampling = AVIF_CHROMA_DOWNSAMPLING_FASTEST;
+    rgb.chromaDownsampling = AVIF_CHROMA_DOWNSAMPLING_FASTEST;
 #endif
-  rgb.rowBytes = rawtile.width * rawtile.channels * (rawtile.bpc/8);
-  rgb.pixels = (uint8_t*) rawtile.data;  // rgb.pixels type is uint8_t even for 10 bit AVIF
+    rgb.rowBytes = rawtile.width * rawtile.channels * (rawtile.bpc/8);
+    rgb.pixels = (uint8_t*) rawtile.data;  // rgb.pixels type is uint8_t even for 10 bit AVIF
 
 
-  // Initialize encoder
-  encoder = avifEncoderCreate();
-  if( !encoder ){
-    throw string( "AVIFCompressor :: avifEncoderCreate() error" );
-  }
+    // Initialize encoder
+    encoder = avifEncoderCreate();
+    if( !encoder ){
+      throw string( "AVIFCompressor :: avifEncoderCreate() error" );
+    }
 
-  // Set our encoder options
-  encoder->codecChoice = this->codec;
-  encoder->speed = AVIF_SPEED_FASTEST;
+    // Set our encoder options
+    encoder->codecChoice = this->codec;
+    encoder->speed = AVIF_SPEED_FASTEST;
 
 
-  // Auto-tiling and Quality parameter only exists in version 1 onwards
+    // Auto-tiling and Quality parameter only exists in version 1 onwards
 #if AVIF_VERSION_MAJOR >= 1
-  encoder->autoTiling = true;
-  if( this->Q == -1 ){
-    encoder->quality = AVIF_QUALITY_LOSSLESS;
-    encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
-    encoder->maxQuantizer = AVIF_QUANTIZER_LOSSLESS;
-    encoder->maxQuantizerAlpha = AVIF_QUANTIZER_LOSSLESS;
-  }
-  else encoder->quality = this->Q;
+    encoder->autoTiling = true;
+    if( this->Q == -1 ){
+      encoder->quality = AVIF_QUALITY_LOSSLESS;
+      encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
+      encoder->maxQuantizer = AVIF_QUANTIZER_LOSSLESS;
+      encoder->maxQuantizerAlpha = AVIF_QUANTIZER_LOSSLESS;
+    }
+    else encoder->quality = this->Q;
 #else
-  encoder->maxQuantizer = AVIF_QUANTIZER_WORST_QUALITY;
+    encoder->maxQuantizer = AVIF_QUANTIZER_WORST_QUALITY;
 #endif
 
-  // Set threading concurrency
+
+    // Set threading concurrency
 #if AVIF_VERSION_MAJOR >= 1 && HAVE_STL_THREAD
-  rgb.maxThreads = std::thread::hardware_concurrency();
-  encoder->maxThreads = rgb.maxThreads;
+    rgb.maxThreads = std::thread::hardware_concurrency();
+#if AVIF_VERSION < 1010000  // libavif 1.4.0
+    // libavif < 1.4.0 passes maxThreads straight to libaom, which fails
+    // above MAX_NUM_THREADS (64). Newer versions clamp to 64
+    if( rgb.maxThreads > 64 ) rgb.maxThreads = 64;
+#endif
+    encoder->maxThreads = rgb.maxThreads;
 #endif
 
 
-  if( (OK=avifImageRGBToYUV( avif, &rgb )) != AVIF_RESULT_OK ){
-    throw string( "Failed to convert to YUV(A) " + string(avifResultToString(OK)) );
+    if( (OK=avifImageRGBToYUV( avif, &rgb )) != AVIF_RESULT_OK ){
+      throw string( "Failed to convert to YUV(A) " + string(avifResultToString(OK)) );
+    }
+
+
+    // Add ICC profile and XMP metadata to our image
+    writeICCProfile();
+    writeXMPMetadata();
+    writeExifMetadata();
+
+
+    if( (OK=avifEncoderAddImage( encoder, avif, 1, AVIF_ADD_IMAGE_FLAG_SINGLE )) != AVIF_RESULT_OK ){
+      throw string( "AVIFCompressor :: Failed to add image to encoder: " + string(avifResultToString(OK)) );
+    }
+
+    if( (OK=avifEncoderFinish( encoder, &output )) != AVIF_RESULT_OK ){
+      throw string( "AVIFCompressor :: Failed to finish encode: " + string(avifResultToString(OK)) );
+    }
+
+
+    // Make sure encoded size is not too large for RawTile
+    if( output.size > std::numeric_limits<uint32_t>::max() ){
+      throw string( "AVIFCompressor :: Output too large" );
+    }
+
+
+    // If the input buffer was allocated for 16 bit samples, or if the output
+    // does not fit, allocate a correctly sized buffer using RawTile::allocate()
+    // so that deallocate() uses the matching element type
+    if( rawtile.bpc != 8 || output.size > rawtile.capacity ){
+      if( rawtile.memoryManaged ) rawtile.deallocate( rawtile.data );
+      rawtile.allocate( (uint32_t) output.size );
+      memcpy( rawtile.data, output.data, output.size );
+    }
+    else{
+      memcpy( rawtile.data, output.data, output.size );
+    }
+
+    rawtile.dataLength = (uint32_t) output.size;
   }
-
-
-  // Add ICC profile and XMP metadata to our image
-  writeICCProfile();
-  writeXMPMetadata();
-  writeExifMetadata();
-
-
-  if( (OK=avifEncoderAddImage( encoder, avif, 1, AVIF_ADD_IMAGE_FLAG_SINGLE )) != AVIF_RESULT_OK ){
-    throw string( "AVIFCompressor :: Failed to add image to encoder: " + string(avifResultToString(OK)) );
-  }
-
-  if( (OK=avifEncoderFinish( encoder, &output )) != AVIF_RESULT_OK ){
-    throw string( "AVIFCompressor :: Failed to finish encode: " + string(avifResultToString(OK)) );
-  }
-
-
-  // Make sure encoded size is not too large for RawTile
-  if( output.size > std::numeric_limits<uint32_t>::max() ){
-    if( avif ) avifImageDestroy( avif );
-    if( encoder ) avifEncoderDestroy( encoder );
+  catch( ... ){
+    if( avif ){ avifImageDestroy( avif ); avif = NULL; }
+    if( encoder ){ avifEncoderDestroy( encoder ); encoder = NULL; }
     avifRWDataFree( &output );
-    throw string( "AVIFCompressor :: Output too large" );
+    throw;
   }
 
-
-  // If the input buffer was allocated for 16 bit samples, or if the output
-  // does not fit, allocate a correctly sized buffer using RawTile::allocate()
-  // so that deallocate() uses the matching element type. The source bpc and
-  // sampleType are retained so that cache keys stay consistent.
-  if( rawtile.bpc != 8 || output.size > rawtile.capacity ){
-    if( rawtile.memoryManaged ) rawtile.deallocate( rawtile.data );
-    rawtile.allocate( (uint32_t) output.size );
-    memcpy( rawtile.data, output.data, output.size );
-  }
-  else{
-    memcpy( rawtile.data, output.data, output.size );
-  }
-
-  if( avif ){
-    avifImageDestroy( avif );
-  }
-  if( encoder ){
-    avifEncoderDestroy( encoder );
-  }
-
-
-  // Return our compressed tile
-  rawtile.dataLength = (uint32_t) output.size;
-
-  // Free our output structure
+  if( avif ){ avifImageDestroy( avif ); avif = NULL; }
+  if( encoder ){ avifEncoderDestroy( encoder ); encoder = NULL; }
   avifRWDataFree( &output );
 
+  // Return our compressed tile
   rawtile.quality = this->Q;
   rawtile.compressionType = ImageEncoding::AVIF;
   return rawtile.dataLength;
