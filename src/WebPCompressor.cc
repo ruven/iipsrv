@@ -96,86 +96,103 @@ unsigned int WebPCompressor::Compress( RawTile& rawtile ){
   // Import data from our RawTile structure
   const uint8_t* rgb = (uint8_t*) rawtile.data;
 
-  // Create WebP input data structure
+  // Declare all WebP resources outside try block so that they can be released on catch
   WebPPicture pic;
-  WebPPictureInit( &pic );
-
-  // Lossless WebP must use the ARGB path to preserve RGB exactly
-  pic.use_argb = ( config.lossless != 0 );
-  pic.width = rawtile.width;
-  pic.height = rawtile.height;
-  //  WebPPictureAlloc( &pic );       // WebPPictureImport calls this itself
-
   WebPMemoryWriter writer;
-  WebPMemoryWriterInit( &writer );
-  pic.writer = WebPMemoryWrite;
-  pic.custom_ptr = &writer;
-
-
-  if( rawtile.channels == 4 ){
-    if( WebPPictureImportRGBA( &pic, rgb, rawtile.width * rawtile.channels ) == 0 ){
-      throw string( "WebPCompressor :: WebPPictureImportRGBA() error" );
-    }
-  }
-  else{
-    if( WebPPictureImportRGB( &pic, rgb, rawtile.width * rawtile.channels ) == 0 ){
-      throw string( "WebPCompressor :: WebPPictureImportRGB() error" );
-    }
-  }
-
-
-  // Encode our image buffer
-  WebPEncode( &config, &pic );
-
-  const uint8_t* buffer;
-  size_t size = 0;
   WebPData output;
+  WebPPictureInit( &pic );
+  WebPMemoryWriterInit( &writer );
+  WebPDataInit( &output );
 
-  // Use the WebP muxer only if we need to
-  if( icc.size() > 0 || xmp.size() > 0 || exif.size() > 0 ){
+  try {
 
-    // Add ICC profile and XMP metadata to our output bitstream
-    writeICCProfile();
-    writeXMPMetadata();
-    writeExifMetadata();
+    // Lossless WebP must use the ARGB path to preserve RGB exactly
+    pic.use_argb = ( config.lossless != 0 );
+    pic.width = rawtile.width;
+    pic.height = rawtile.height;
+    //  WebPPictureAlloc( &pic );     // WebPPictureImport calls this itself
 
-    // Add our image data chunk
-    WebPData chunk;
-    chunk.bytes = writer.mem;
-    chunk.size = writer.size;
-    WebPMuxSetImage( mux, &chunk, 0 );
+    pic.writer = WebPMemoryWrite;
+    pic.custom_ptr = &writer;
 
-    // Assemble our chunks
-    if( WebPMuxAssemble( mux, &output ) != WEBP_MUX_OK ){
-      throw string( "WebPCompressor :: WebPMuxAssemble() error" );
+
+    if( rawtile.channels == 4 ){
+      if( WebPPictureImportRGBA( &pic, rgb, rawtile.width * rawtile.channels ) == 0 ){
+        throw string( "WebPCompressor :: WebPPictureImportRGBA() error" );
+      }
+    }
+    else{
+      if( WebPPictureImportRGB( &pic, rgb, rawtile.width * rawtile.channels ) == 0 ){
+        throw string( "WebPCompressor :: WebPPictureImportRGB() error" );
+      }
     }
 
-    buffer = output.bytes;
-    size = output.size;
+
+    // Encode our image buffer
+    if( !WebPEncode( &config, &pic ) ){
+      throw string( "WebPCompressor :: WebPEncode() error" );
+    }
+
+    const uint8_t* buffer;
+    size_t size = 0;
+
+    // Use the WebP muxer only if we need to
+    if( icc.size() > 0 || xmp.size() > 0 || exif.size() > 0 ){
+
+      // Add ICC profile and XMP metadata to our output bitstream
+      writeICCProfile();
+      writeXMPMetadata();
+      writeExifMetadata();
+
+      // Add our image data chunk. Copy it: the mux persists across requests,
+      // whereas writer.mem is released below.
+      WebPData chunk;
+      chunk.bytes = writer.mem;
+      chunk.size = writer.size;
+      if( WebPMuxSetImage( mux, &chunk, 1 ) != WEBP_MUX_OK ){
+        throw string( "WebPCompressor :: WebPMuxSetImage() error" );
+      }
+
+      // Assemble our chunks
+      if( WebPMuxAssemble( mux, &output ) != WEBP_MUX_OK ){
+        throw string( "WebPCompressor :: WebPMuxAssemble() error" );
+      }
+
+      buffer = output.bytes;
+      size = output.size;
+    }
+    else{
+      buffer = writer.mem;
+      size = writer.size;
+    }
+
+
+    // Allocate the appropriate amount of memory if the encoded WebP is larger than the raw image buffer
+    if( size > rawtile.capacity ){
+      if( rawtile.memoryManaged ) delete[] (unsigned char*) rawtile.data;
+      rawtile.data = new unsigned char[size];
+      rawtile.capacity = size;
+      rawtile.memoryManaged = true;   // We now own this newly allocated buffer
+    }
+
+
+    // Copy our data back into our rawtile buffer
+    memcpy( rawtile.data, buffer, size );
+    rawtile.dataLength = size;
   }
-  else{
-    buffer = writer.mem;
-    size = writer.size;
+  catch( ... ){
+    // Free allocated structures
+    WebPPictureFree( &pic );
+    WebPMemoryWriterClear( &writer );
+    WebPDataClear( &output );
+    throw;
   }
-
-
-  // Allocate the appropriate amount of memory if the encoded WebP is larger than the raw image buffer
-  if( size > rawtile.capacity ){
-    if( rawtile.memoryManaged ) delete[] (unsigned char*) rawtile.data;
-    rawtile.data = new unsigned char[size];
-    rawtile.capacity = size;
-  }
-
-
-  // Copy our data back into our rawtile buffer
-  memcpy( rawtile.data, buffer, size );
-  rawtile.dataLength = size;
 
 
   // Free allocated structures
   WebPPictureFree( &pic );
   WebPMemoryWriterClear( &writer );
-  if( icc.size() > 0 || xmp.size() > 0 || exif.size() > 0 ) WebPDataClear( &output );
+  WebPDataClear( &output );
 
 
   // Return our compressed tile
@@ -241,6 +258,9 @@ void WebPCompressor::injectMetadata( RawTile& rawtile )
 {
   if( (!embedICC && !embedXMP && !embedEXIF) || (icc.empty() && xmp.empty() && exif.empty()) ) return;
 
+  // The RIFF header and the fourcc we inspect below occupy bytes 0..15
+  if( rawtile.dataLength < 16 ) return;
+
   WebPData input;
   input.bytes = (const uint8_t*) rawtile.data;
   input.size = rawtile.dataLength;
@@ -254,35 +274,43 @@ void WebPCompressor::injectMetadata( RawTile& rawtile )
       (memcmp( &input.bytes[8], lossless_header, 8 ) == 0) ){
 
     WebPData output;
+    WebPDataInit( &output );
 
-    // Add ICC profile, XMP and EXIF metadata to our output bitstream
-    writeICCProfile();
-    writeXMPMetadata();
-    writeExifMetadata();
+    try {
 
-    // Add our raw image bitstream data
-    if( WebPMuxSetImage( mux, &input, 0 ) != WEBP_MUX_OK ){
-      throw string( "WebPCompressor :: WebPMuxSetImage() error" );
+      // Add ICC profile, XMP and EXIF metadata to our output bitstream
+      writeICCProfile();
+      writeXMPMetadata();
+      writeExifMetadata();
+
+      // Add our raw image bitstream data. Copy it: the mux persists across
+      // requests and rawtile.data is replaced below.
+      if( WebPMuxSetImage( mux, &input, 1 ) != WEBP_MUX_OK ){
+        throw string( "WebPCompressor :: WebPMuxSetImage() error" );
+      }
+
+      // Assemble our chunks
+      if( WebPMuxAssemble( mux, &output ) != WEBP_MUX_OK ){
+        throw string( "WebPCompressor :: WebPMuxAssemble() error" );
+      }
+
+      // Allocate the appropriate amount of memory for the final muxed data
+      unsigned char* data = new unsigned char[output.size];
+      memcpy( data, output.bytes, output.size );
+
+      // Replace the old buffer, then transfer ownership of the new one
+      if( rawtile.memoryManaged ) delete[] (unsigned char*) rawtile.data;
+      rawtile.data = data;
+      rawtile.capacity = output.size;
+      rawtile.dataLength = output.size;
+      rawtile.memoryManaged = true;
+    }
+    catch( ... ){
+      WebPDataClear( &output );
+      throw;
     }
 
-    // Assemble our chunks
-    if( WebPMuxAssemble( mux, &output ) != WEBP_MUX_OK ){
-      throw string( "WebPCompressor :: WebPMuxAssemble() error" );
-    }
-
-    // Allocate the appropriate amount of memory for the final muxed data
-    unsigned char* data = new unsigned char[output.size];
-    rawtile.capacity = output.size;
-
-    // Copy our output data into our rawtile buffer
-    memcpy( data, output.bytes, output.size );
-    rawtile.dataLength = output.size;
-
-    // Assign our buffer
-    if( rawtile.memoryManaged ) delete[] (unsigned char*) rawtile.data;
-
-    // Delete no longer needed memory
-    rawtile.data = data;
+    // Release WebPData memory
     WebPDataClear( &output );
   }
 }

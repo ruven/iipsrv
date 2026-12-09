@@ -1,3 +1,8 @@
+09/12/2026:
+	- Apply same try / catch encapsulation as AVIFCompressor to WebPCompressor to ensure
+	  full memory cleanup in case of failure
+
+
 08/12/2026:
 	- Updated AVIFCompressor to encapsulate encoding within a try / catch block to simplify
 	  and ensure memory cleanup in case of failure. Also added thread-count guard for older
