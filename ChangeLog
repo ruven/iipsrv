@@ -1,3 +1,8 @@
+28/12/2026:
+	- Ensure data in RawTile is set to NULL even if memoryManaged is set to false and
+	  remove incorrect noexcept declaration.
+
+
 09/12/2026:
 	- Apply same try / catch encapsulation as AVIFCompressor to WebPCompressor to ensure
 	  full memory cleanup in case of failure

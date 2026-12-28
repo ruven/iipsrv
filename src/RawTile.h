@@ -181,8 +181,9 @@ class RawTile {
   RawTile& operator= ( const RawTile& tile ) {
 
     if( this != &tile ){
-      // Free any existing memory first just in case
+      // Free any existing owned memory and drop any borrowed pointer
       if( memoryManaged ) deallocate( data );
+      data = NULL;
 
       tileNum = tile.tileNum;
       resolution = tile.resolution;
@@ -404,8 +405,8 @@ class RawTile {
 #if (__cplusplus >= 201103L) || ((defined(_MSC_VER) && _MSC_VER >= 1900))
 
   /// Move constructor
-  RawTile( RawTile&& tile ) noexcept
-    : filename( tile.filename ),
+  RawTile( RawTile&& tile )
+    : filename( std::move( tile.filename ) ),
       width( tile.width ),
       height( tile.height ),
       channels( tile.channels ),
@@ -446,11 +447,13 @@ class RawTile {
 
 
   /// Move assignment operator
-  RawTile& operator= ( RawTile&& tile ) noexcept {
+  RawTile& operator= ( RawTile&& tile ) {
 
     if( this != &tile ){
 
+      // Free any existing owned memory and drop any borrowed pointer
       if( memoryManaged ) deallocate( data );
+      data = NULL;
 
       // Use move for std::string. The other fields are of basic type
       filename = std::move( tile.filename );
