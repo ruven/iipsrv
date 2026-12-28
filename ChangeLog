@@ -1,6 +1,7 @@
 28/12/2026:
 	- Ensure data in RawTile is set to NULL even if memoryManaged is set to false and
 	  remove incorrect noexcept declaration.
+	- Added extra checks in Writer.h for empty messages.
 
 
 09/12/2026:

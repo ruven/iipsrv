@@ -92,8 +92,8 @@ class FCGIWriter : public Writer {
    */
   void cpy2buf( const char* msg, size_t len ){
 
-    // Abort if an error has occurred or if no buffering has been disabled
-    if( error || bufsize==0 ) return;
+    // Abort if an error has occurred, buffering is disabled, or nothing to copy
+    if( error || bufsize==0 || len==0 || msg==NULL ) return;
 
     // Abort buffer that cannot be handled by Memcached
     if( sz+len > bufsize ){
@@ -132,6 +132,8 @@ class FCGIWriter : public Writer {
       @return number of bytes written
    */
   int putStr( const char* msg, int len ){
+    if( len == 0 ) return 0;
+    if( len < 0 || msg == NULL ) return -1;
     cpy2buf( msg, len );
     return FCGX_PutStr( msg, len, out );
   };
@@ -186,6 +188,8 @@ class FileWriter : public Writer {
       @return number of bytes written
    */
   int putStr( const char* msg, int len ){
+    if( len == 0 ) return 0;
+    if( len < 0 || msg == NULL ) return -1;
     return fwrite( (const void*) msg, sizeof(char), len, out );
   };
 
