@@ -801,7 +801,7 @@ void CTW::run( Session* session, const string& src ){
     *(session->logfile) << "CTW :: " << session->view->ctw[0].size() << "x" << session->view->ctw.size() << " matrix: " << endl;
     for( unsigned int i=0; i<session->view->ctw.size(); i++ ){
       *(session->logfile) <<  "CTW ::   ";
-      for( unsigned int j=0;j<session->view->ctw[0].size(); j++ ){
+      for( unsigned int j=0;j<session->view->ctw[i].size(); j++ ){
 	*(session->logfile) << session->view->ctw[i][j] << " ";
       }
       *(session->logfile) << endl;

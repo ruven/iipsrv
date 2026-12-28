@@ -2,6 +2,7 @@
 	- Ensure data in RawTile is set to NULL even if memoryManaged is set to false and
 	  remove incorrect noexcept declaration.
 	- Added extra checks in Writer.h for empty messages.
+	- Fixed indexing in Task CTW() function for array rows that are not of equal size.
 
 
 09/12/2026:
