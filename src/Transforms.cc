@@ -1755,11 +1755,18 @@ vector<float> Transform::covariance( const RawTile& in, const vector<float>& mea
 /// and not column-wise
 vector<vector<float>> Transform::eigenvectors( const vector<float>& covariance ){
 
-  int channels = (int) sqrtf( covariance.size() );
-  vector<float> values( channels, 0.0 );
-  vector<float> vectors( channels*channels, 0.0 );
+  const size_t covariance_size = covariance.size();
+  const int channels = (int) sqrt( (double) covariance_size );
+
+  // Validate that the covariance matrix size is a non-empty perfect square
+  if( covariance_size == 0 || channels <= 0 || (size_t) channels * (size_t) channels != covariance_size ){
+    return {};
+  }
 
 #ifdef HAVE_EIGEN3
+
+  vector<float> values( channels, 0.0 );
+  vector<float> vectors( (size_t) channels * channels, 0.0 );
 
   // Copy our covariance matrix to an Eigen matrix structure
   Eigen::MatrixXf cov( channels, channels );
@@ -1772,6 +1779,9 @@ vector<vector<float>> Transform::eigenvectors( const vector<float>& covariance )
 
   // Solve to find eigenvalues and vectors - use fast solver for symmetric matrices
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXf> eigenValueSolver( cov );
+
+  // Make sure there were no errors
+  if( eigenValueSolver.info() != Eigen::Success ) return {};
 
   // Get Eigenvalues and load into vector
   Eigen::MatrixXf v = eigenValueSolver.eigenvalues();
@@ -1792,12 +1802,15 @@ vector<vector<float>> Transform::eigenvectors( const vector<float>& covariance )
 
   vectors = vector<float>( eigenvectors.data(), eigenvectors.data() + eigenvectors.size() );
 
-#endif
-
   // Pack both eigen values and eigen vectors into single STL vector
   // with the first array item the values and the second the eigenvectors
   vector<vector<float>> eigen = {values,vectors};
   return eigen;
+
+#else
+  // Return empty eigenvectors/values when Eigen not compiled-in
+  return {};
+#endif
 }
 
 

@@ -3,6 +3,7 @@
 	  buffers themselves rather than through CVT caller function simplifying memory
 	  management.
 	- Added missing zero-initialization to PNGCompressor's metadata arrays.
+	- Improved validation and checks for Eigenvector calculation.
 
 
 28/12/2026:

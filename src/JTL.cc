@@ -144,15 +144,27 @@ void JTL::send( Session* session, int resolution, int tile ){
       *(session->logfile) << "JTL :: Calculated eigenvectors in "
                           << function_timer.getTime() << " microseconds" << endl;
 
-      *(session->logfile) << "JTL :: Eigenvalues: [" << eigen[0][0] << "," << eigen[0][1] << "," << eigen[0][2] << "]" << endl;
-      *(session->logfile) << "JTL :: Eigenvectors: ";
-      int n = 0;
-      for( int i=0; i<thumbnail.channels; i++ ){
-        if( i > 0 ) *(session->logfile) << "                     ";
-        for( int j=0; j<thumbnail.channels; j++ ){
-          *(session->logfile) << setprecision(6) << eigen[1][n++] << " ";
+      if( eigen.size() < 2 ){
+        *(session->logfile) << "JTL :: Unable to calculate eigenvectors" << endl;
+      }
+      else{
+        const size_t channels = eigen[0].size();
+
+        *(session->logfile) << "JTL :: Eigenvalues: [";
+        for( size_t k=0; k<channels; k++ ){
+          if( k > 0 ) *(session->logfile) << ", ";
+          *(session->logfile) << setprecision(6) << eigen[0][k];
         }
-        *(session->logfile) << endl;
+        *(session->logfile) << "]" << endl;
+
+        *(session->logfile) << "JTL :: Eigenvectors: ";
+        for( size_t i=0; i<channels; i++ ){
+          if( i > 0 ) *(session->logfile) << "                     ";
+          for( size_t j=0; j<channels; j++ ){
+            *(session->logfile) << setprecision(6) << eigen[1][i * channels + j] << " ";
+          }
+          *(session->logfile) << endl;
+        }
       }
     }
 
@@ -166,7 +178,7 @@ void JTL::send( Session* session, int resolution, int tile ){
     }
 #else
     if( session->loglevel >= 1 ){
-      *(session->logfile) << "JTL :: Eigen library not enabled: unable to calculate eigenvectors. Disabling PCA and decorrelation stretch" << endl;
+      *(session->logfile) << "JTL :: Eigen library not enabled: Unable to calculate eigenvectors. Disabling PCA and decorrelation stretch" << endl;
     }
 #endif
   }
