@@ -213,8 +213,8 @@ void Transform::normalize( RawTile& in, const vector<float>& max, const vector<f
 // Hillshading function - input data is a normalized floating-point 3-band normal map
 void Transform::shade( RawTile& in, int h_angle, int v_angle ){
 
-  // Check input validity
-  if( !in.valid() ) return;
+  // Check input validity - we need at least 3 bands for our normal map
+  if( !in.valid() || in.channels < 3 ) return;
 
   // Incident light angle. Convert to radians in floating point
   float a = ((float)h_angle * M_PI) / 180.0;
@@ -253,7 +253,7 @@ void Transform::shade( RawTile& in, int h_angle, int v_angle ){
 #endif
   for( uint64_t k=0; k<np; k++ ){
 
-    unsigned int n = k*3;
+    const uint64_t n = k*in.channels;
 
     float dot_product;
     // (0,0,0) normal map pixels signify no surface data -> black
