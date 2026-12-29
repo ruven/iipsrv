@@ -21,7 +21,6 @@
 #include <cstdio>
 #include <sstream>
 #include <cmath>
-#include <memory>
 #include <new>
 #ifdef JPEG_DEBUG
 #include "Timer.h"
@@ -441,22 +440,28 @@ size_t JPEGImage::process( unsigned int res, int layers, int xoffset, int yoffse
       throw file_error( "JPEG :: Inconsistent channel count" );
     }
     unsigned int row_stride = ww * cinfo.output_components;
-    std::unique_ptr<unsigned char[]> scanline( new (std::nothrow) unsigned char[row_stride] );
-    if( !scanline ){
+    unsigned char* line = (unsigned char*) malloc( row_stride );
+    if( !line ){
       jpeg_abort_decompress( &cinfo );
-      throw string( "JPEGImage :: Unable to allocate memory for tile" );
+      throw std::bad_alloc();
     }
-    unsigned char* line = scanline.get();
     size_t n = 0;
-    for( uint32_t j=0; j<h0; j++ ){
-      jpeg_read_scanlines( &cinfo, &line, 1 );
-      if( j % factor == 0 ){
-        for( unsigned int i=0; i<w0; i+=factor ){
-          size_t index = left + i*channels;
-          for( unsigned int k=0; k<channels; k++ ) dst_ptr[n++] = line[index++];
+    try{
+      for( uint32_t j=0; j<h0; j++ ){
+        jpeg_read_scanlines( &cinfo, &line, 1 );
+        if( j % factor == 0 ){
+          for( unsigned int i=0; i<w0; i+=factor ){
+            size_t index = left + i*channels;
+            for( unsigned int k=0; k<channels; k++ ) dst_ptr[n++] = line[index++];
+          }
         }
       }
     }
+    catch( ... ){
+      free( line );
+      throw;
+    }
+    free( line );
     bytes = n;
   }
 
