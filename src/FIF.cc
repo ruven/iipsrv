@@ -174,6 +174,12 @@ void FIF::run( Session* session, const string& src ){
 	*(session->logfile) << "FIF :: Image timestamp changed: reloading metadata" << endl;
       }
       (*session->image)->loadImageInfo( (*session->image)->currentX, (*session->image)->currentY );
+
+      // Invalidate statistics derived from the previous image
+      (*session->image)->histogram = Histogram();
+      (*session->image)->mean.clear();
+      (*session->image)->covariance.clear();
+      (*session->image)->eigenvectors.clear();
     }
 
 
