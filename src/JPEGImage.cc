@@ -21,6 +21,8 @@
 #include <cstdio>
 #include <sstream>
 #include <cmath>
+#include <memory>
+#include <new>
 #ifdef JPEG_DEBUG
 #include "Timer.h"
 #endif
@@ -412,31 +414,15 @@ size_t JPEGImage::process( unsigned int res, int layers, int xoffset, int yoffse
   if( y0+h0 > cinfo.output_height ) h0 = cinfo.output_height - y0;
 
 
-  // Create pointers to our data
-  unsigned char* buffer = NULL;
-  unsigned char* dst_ptr = NULL;
-
+  unsigned char* dst_ptr = (unsigned char*) d;
+  size_t bytes = tw * th * channels;
 
   // Byte width of the line of pixels we want
   unsigned int tile_stride = w0 * cinfo.output_components;
 
-
-  // If we have to perform manual re-scaling, create a temporary buffer large enough for the data
-  if( factor > 1 ){
-    buffer = (unsigned char*) malloc( tile_stride * h0 );
-    if( !buffer ){
-      jpeg_abort_decompress( &cinfo );
-      throw string( "JPEGImage :: Unable to allocate memory for tile" );
-    }
-    dst_ptr = buffer;
-  }
-  else dst_ptr = (unsigned char*) d;
-
-
   // We may need to crop some of the image, as the region returned by libjpeg's crop function
   // has to fall on an iMCU boundary so calculate offset from left
   size_t left = (x0 - xx) * cinfo.output_components;
-
 
   // If we have a perfectly aligned block and we don't need to shrink manually
   // just place our decoded pixels directly into our final Rawtile buffer
@@ -445,7 +431,33 @@ size_t JPEGImage::process( unsigned int res, int layers, int xoffset, int yoffse
       jpeg_read_scanlines( &cinfo, &dst_ptr, 1 );
       dst_ptr += tile_stride;
     }
-    dst_ptr = NULL;
+  }
+
+  // Shrink beyond libjpeg's 1/8 limit as each scanline is decoded
+  else if( factor > 1 ){
+    // The cached channel count must agree with the decoded scanline layout
+    if( channels != (unsigned int) cinfo.output_components ){
+      jpeg_abort_decompress( &cinfo );
+      throw file_error( "JPEG :: Inconsistent channel count" );
+    }
+    unsigned int row_stride = ww * cinfo.output_components;
+    std::unique_ptr<unsigned char[]> scanline( new (std::nothrow) unsigned char[row_stride] );
+    if( !scanline ){
+      jpeg_abort_decompress( &cinfo );
+      throw string( "JPEGImage :: Unable to allocate memory for tile" );
+    }
+    unsigned char* line = scanline.get();
+    size_t n = 0;
+    for( uint32_t j=0; j<h0; j++ ){
+      jpeg_read_scanlines( &cinfo, &line, 1 );
+      if( j % factor == 0 ){
+        for( unsigned int i=0; i<w0; i+=factor ){
+          size_t index = left + i*channels;
+          for( unsigned int k=0; k<channels; k++ ) dst_ptr[n++] = line[index++];
+        }
+      }
+    }
+    bytes = n;
   }
 
   // Otherwise, create a temporary buffer for a single line of decoded pixels so that
@@ -465,37 +477,15 @@ size_t JPEGImage::process( unsigned int res, int layers, int xoffset, int yoffse
     delete[] line;
   }
 
-
   // Need to skip to end of image to avoid libjpeg warning
   cinfo.output_scanline = cinfo.output_height;
 
   // Finish our decompress
   jpeg_finish_decompress( &cinfo );
 
-  size_t bytes = tw * th * channels;
-
-  // libjpeg can natively handle up to a 1/8 shrink (vipsres=3), so rescale down further manually
-  if( factor > 1 ){
-
 #ifdef JPEG_DEBUG
-    logfile << "JPEG :: Extra shrink by factor " << factor << endl;
+  if( factor > 1 ) logfile << "JPEG :: Extra shrink by factor " << factor << endl;
 #endif
-
-    // Fast shrink our data by simply skipping pixels
-    size_t n = 0;
-    for( unsigned int j=0; j<h0; j+=factor ){
-      for( unsigned int i=0; i<w0; i+=factor ){
-	size_t index = w0*j*channels + i*channels;
-	for( unsigned int k=0; k<channels; k++ ){
-	  ((unsigned char*)d)[n++] = dst_ptr[index++];
-	}
-      }
-    }
-    bytes = n;
-
-    // Free temporary buffer we created for when factor > 1
-    if( buffer ) free( buffer );
-  }
 
   return bytes;
 }
