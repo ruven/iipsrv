@@ -4,6 +4,7 @@
 	  management.
 	- Added missing zero-initialization to PNGCompressor's metadata arrays.
 	- Improved validation and checks for Eigenvector calculation.
+	- Added missing checkImage() to OBJ::metadata() function.
 
 
 28/12/2026:

@@ -112,6 +112,8 @@ void OBJ::run( Session* s, const std::string& a )
   // Send all available metadata
   else if( argument == "metadata" ){
 
+    checkImage();
+
     stringstream json;
     json << "{ ";
 
