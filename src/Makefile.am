@@ -106,4 +106,8 @@ uninstall-local:
 	rm -f "$(DESTDIR)$(sbindir)/iipsrv"
 
 
-TESTS = ../scripts/check
+check_PROGRAMS = jpeg-regression
+jpeg_regression_SOURCES = JPEGImageTest.cc
+jpeg_regression_LDADD = JPEGImage.o IIPImage.o
+
+TESTS = ../scripts/check jpeg-regression
