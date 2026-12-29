@@ -1,7 +1,8 @@
 29/12/2026:
 	- Updated output encoder classes (JPEGCompressor, PNGCompressor etc) to allocate strip
 	  buffers themselves rather than through CVT caller function simplifying memory
-	  management
+	  management.
+	- Added missing zero-initialization to PNGCompressor's metadata arrays.
 
 
 28/12/2026:

@@ -1,6 +1,6 @@
 /*  PNG class wrapper to libpng library
 
-    Copyright (C) 2012-2025 Ruven Pillay
+    Copyright (C) 2012-2026 Ruven Pillay
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -382,7 +382,9 @@ void PNGCompressor::writeMetadata()
 {
   // Set some basic text metadata
   std::map<const std::string, const std::string> :: const_iterator it;
-  png_text text[6];
+
+  // Create and zero-initialize array (zero-initialization needed by libpng)
+  png_text text[6] = {};
   int n = 0;
 
   text[n].compression = PNG_TEXT_COMPRESSION_NONE;
@@ -501,7 +503,7 @@ void PNGCompressor::writeXMPMetadata()
   // Skip if XMP embedding disabled or no XMP chunk exists
   if( !embedXMP || xmp.empty() ) return;
 
-  png_text text;
+  png_text text = {};
   text.key = (png_charp) XMP_PREFIX;
   text.text = (png_charp) xmp.c_str();
   text.compression = PNG_TEXT_COMPRESSION_NONE;
