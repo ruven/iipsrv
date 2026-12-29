@@ -31,6 +31,9 @@ void WebPCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
 
   if( rawtile.bpc != 8 ) throw string( "WebPCompressor: WebP can only handle 8 bit images" );
 
+  // Compress() may have allocated a replacement buffer for a previous request
+  if( tile.memoryManaged ) tile.deallocate( tile.data );
+
   // Manually set up the correct width and height for this particular tile and point to the existing data buffer
   tile.width = rawtile.width;
   tile.height = rawtile.height;
@@ -45,41 +48,48 @@ void WebPCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
   this->Compress( tile );
 
   current_chunk = 0;
+  chunk_size = 0;
 }
 
 
 
 /// libwebp cannot handle line or region-based encoding, so simulate strip-based output using byte chunks
-unsigned int WebPCompressor::CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ){
+unsigned int WebPCompressor::CompressStrip( unsigned char* source, unsigned char** output, unsigned int tile_height ){
+
+  if( tile.height == 0 ) throw string( "WebPCompressor :: Invalid zero-height tile" );
 
   // Initialize our chunk size only once at the start of the sequence
-  if( current_chunk == 0 ) chunk_size = (unsigned int)( ( (tile.dataLength*tile_height) + (tile_height/2) ) / tile.height );
-
-  // Make sure we don't over-run our allocated memory
-  if( (current_chunk + chunk_size) > (tile.dataLength - 1) ) chunk_size = tile.dataLength - current_chunk;
-
-  // Copy our chunk of data to the given output buffer
-  if( chunk_size > 0 ){
-    unsigned char* data = (unsigned char*) tile.data;
-    memcpy( output, &data[current_chunk], chunk_size );
-    current_chunk += chunk_size;
+  if( current_chunk == 0 ){
+    chunk_size = (unsigned int)( ( (uint64_t) tile.dataLength * tile_height + (tile_height / 2) ) / tile.height );
   }
+
+  // Clamp to the bytes remaining without subtracting from a zero length.
+  if( current_chunk >= tile.dataLength ) chunk_size = 0;
+  else if( chunk_size > tile.dataLength - current_chunk ) chunk_size = tile.dataLength - current_chunk;
+
+  unsigned char* data = (unsigned char*) tile.data;
+  *output = chunk_size ? data + current_chunk : NULL;
+  current_chunk += chunk_size;
 
   return chunk_size;
 }
 
 
 
-unsigned int WebPCompressor::Finish( unsigned char* output ){
+unsigned int WebPCompressor::Finish( unsigned char** output ){
+
+  *output = NULL;
 
   // Output any remaining bytes
   if( current_chunk < tile.dataLength ){
     unsigned char* data = (unsigned char*) tile.data;
     chunk_size = tile.dataLength - current_chunk;
-    memcpy( output, &data[current_chunk], chunk_size );
+    *output = data + current_chunk;
+    current_chunk += chunk_size;
     return chunk_size;
   }
 
+  chunk_size = 0;
   return 0;
 }
 
@@ -169,8 +179,9 @@ unsigned int WebPCompressor::Compress( RawTile& rawtile ){
 
     // Allocate the appropriate amount of memory if the encoded WebP is larger than the raw image buffer
     if( size > rawtile.capacity ){
+      unsigned char* replacement = new unsigned char[size];
       if( rawtile.memoryManaged ) delete[] (unsigned char*) rawtile.data;
-      rawtile.data = new unsigned char[size];
+      rawtile.data = replacement;
       rawtile.capacity = size;
       rawtile.memoryManaged = true;   // We now own this newly allocated buffer
     }

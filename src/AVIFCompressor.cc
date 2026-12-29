@@ -43,41 +43,49 @@ void AVIFCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
   tile = std::move( copy );
 
   current_chunk = 0;
+  chunk_size = 0;
 }
 
 
 
 /// libavif cannot handle line or region-based encoding, so simulate strip-based output using byte chunks
-unsigned int AVIFCompressor::CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ){
+unsigned int AVIFCompressor::CompressStrip( unsigned char* source, unsigned char** output, unsigned int tile_height ){
+
+  if( tile.height == 0 ) throw string( "AVIFCompressor :: Invalid zero-height tile" );
 
   // Initialize our chunk size only once at the start of the sequence
-  if( current_chunk == 0 ) chunk_size = (unsigned int)( ( (tile.dataLength*tile_height) + (tile_height/2) ) / tile.height );
-
-  // Make sure we don't over-run our allocated memory
-  if( (current_chunk + chunk_size) > (tile.dataLength - 1) ) chunk_size = tile.dataLength - current_chunk;
-
-  // Copy our chunk of data to the given output buffer
-  if( chunk_size > 0 ){
-    unsigned char* data = (unsigned char*) tile.data;
-    memcpy( output, &data[current_chunk], chunk_size );
-    current_chunk += chunk_size;
+  if( current_chunk == 0 ){
+    chunk_size = (unsigned int)( ( (uint64_t) tile.dataLength * tile_height + (tile_height / 2) ) / tile.height );
   }
+
+  // Clamp to the bytes remaining without subtracting from a zero length.
+  if( current_chunk >= tile.dataLength ) chunk_size = 0;
+  else if( chunk_size > tile.dataLength - current_chunk ) chunk_size = tile.dataLength - current_chunk;
+
+  // Return a slice of the encoded tile directly
+  unsigned char* data = (unsigned char*) tile.data;
+  *output = chunk_size ? data + current_chunk : NULL;
+  current_chunk += chunk_size;
 
   return chunk_size;
 }
 
 
 
-unsigned int AVIFCompressor::Finish( unsigned char* output ){
+unsigned int AVIFCompressor::Finish( unsigned char** output ){
+
+  *output = NULL;
 
   // Output any remaining bytes
   if( current_chunk < tile.dataLength ){
     unsigned char* data = (unsigned char*) tile.data;
     chunk_size = tile.dataLength - current_chunk;
-    memcpy( output, &data[current_chunk], chunk_size );
+    *output = data + current_chunk;
+    current_chunk += chunk_size;
     return chunk_size;
   }
 
+  chunk_size = 0;
   return 0;
 }
 
@@ -92,7 +100,6 @@ unsigned int AVIFCompressor::Compress( RawTile& rawtile ){
 
   avifResult OK;
   avifRWData output = AVIF_DATA_EMPTY;
-
   try {
 
     // Initialize image structure
@@ -171,13 +178,12 @@ unsigned int AVIFCompressor::Compress( RawTile& rawtile ){
     encoder->maxQuantizer = AVIF_QUANTIZER_WORST_QUALITY;
 #endif
 
-
     // Set threading concurrency
 #if AVIF_VERSION_MAJOR >= 1 && HAVE_STL_THREAD
     rgb.maxThreads = std::thread::hardware_concurrency();
-#if AVIF_VERSION < 1010000  // libavif 1.4.0
-    // libavif < 1.4.0 passes maxThreads straight to libaom, which fails
-    // above MAX_NUM_THREADS (64). Newer versions clamp to 64
+#if AVIF_VERSION < 1010000
+    // libavif before 1.1.0 passes maxThreads straight to libaom, which fails
+    // above MAX_NUM_THREADS (64). Newer versions clamp it internally.
     if( rgb.maxThreads > 64 ) rgb.maxThreads = 64;
 #endif
     encoder->maxThreads = rgb.maxThreads;

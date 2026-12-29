@@ -103,8 +103,8 @@ iip_init_destination (j_compress_ptr cinfo)
   dest->written = 0;
   
   // Set compressor pointers for library
-  dest->pub.next_output_byte = dest->source;
-  dest->pub.free_in_buffer = dest->source_size;
+  dest->pub.next_output_byte = *dest->buffer;
+  dest->pub.free_in_buffer = *dest->buffer_size;
 }
 
 
@@ -114,26 +114,12 @@ iip_empty_output_buffer( j_compress_ptr cinfo )
 {
   iip_destination_mgr* dest = (iip_destination_mgr*) cinfo->dest;
 
-  // If the destination buffer is not owned by us, we must not grow it:
-  // freeing a caller-owned buffer would corrupt memory. Signal an error
-  // instead, which libjpeg reports via error_exit.
-  if( !dest->owns_source ) return FALSE;
+  size_t used = *dest->buffer_size - dest->pub.free_in_buffer;
+  if( used > std::numeric_limits<size_t>::max() - 65536 ) return FALSE;
+  if( !Compressor::resizeBuffer( dest->buffer, dest->buffer_size, used + 65536, used ) ) return FALSE;
 
-  // If we reach here, our output tile buffer must be too small, so reallocate
-  size_t new_size = dest->source_size*2;
-  if( new_size <= dest->source_size ) return FALSE;   // size_t overflow guard
-  unsigned char *source = new(std::nothrow) unsigned char[new_size];
-  if( source == NULL ) return FALSE;
-  memcpy( source, dest->source, dest->source_size );
-
-  // Swap buffers
-  delete[] dest->source;
-  dest->source = source;
-
-  // Reset the pointer to the beginning of the buffer
-  dest->pub.free_in_buffer = new_size - dest->source_size;
-  dest->pub.next_output_byte = &(dest->source[dest->source_size]);
-  dest->source_size = new_size;
+  dest->pub.free_in_buffer = *dest->buffer_size - used;
+  dest->pub.next_output_byte = *dest->buffer + used;
 
   return TRUE;
 }
@@ -152,7 +138,7 @@ void iip_term_destination( j_compress_ptr cinfo )
   iip_destination_mgr* dest = (iip_destination_mgr*) cinfo->dest;
 
   // Update the number of bytes written
-  dest->written = dest->source_size - dest->pub.free_in_buffer;
+  dest->written = *dest->buffer_size - dest->pub.free_in_buffer;
 }
 
 
@@ -197,11 +183,12 @@ void JPEGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
 
   // Allocate enough memory for our header and metadata
   unsigned long output_size = metadata_size + MX;
-  if( header ){ delete[] header; header = NULL; }
   header_size = 0;
-  dest->source = new unsigned char[output_size];
-  dest->source_size = output_size;
-  dest->owns_source = true;
+  if( !resizeBuffer( &buffer, &buffer_size, output_size, 0 ) ) throw string( "JPEGCompressor :: Unable to allocate output buffer" );
+  dest->buffer = &buffer;
+  dest->buffer_size = &buffer_size;
+  dest->pub.next_output_byte = buffer;
+  dest->pub.free_in_buffer = buffer_size;
 
   cinfo.image_width = width;
   cinfo.image_height = height;
@@ -232,16 +219,8 @@ void JPEGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
   const char *comment = "iipsrv/" VERSION;
   jpeg_write_marker( &cinfo, JPEG_COM, (const JOCTET*) comment, strlen(comment) );
 
-  // Copy the encoded JPEG header data into our own independent buffer
-  size_t datacount = dest->source_size - dest->pub.free_in_buffer;
-  header = new unsigned char[datacount];
-  memcpy( header, dest->source, datacount );
-  header_size = datacount;
-
-  // The scratch buffer is no longer needed
-  delete[] dest->source;
-  dest->source = NULL;
-  dest->owns_source = false;
+  // Encoded JPEG header data stays at the start of the shared buffer until CompressStrip()
+  header_size = (unsigned int)( buffer_size - dest->pub.free_in_buffer );
 }
 
 
@@ -249,24 +228,21 @@ void JPEGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip
 /* We use a separate tile_height from the predefined strip_height because
    the tile height for the final row can be different
  */
-unsigned int JPEGCompressor::CompressStrip( unsigned char* input, unsigned char* output, unsigned int tile_height )
+unsigned int JPEGCompressor::CompressStrip( unsigned char* input, unsigned char** output, unsigned int tile_height )
 {
   JSAMPROW row[1];
   int row_stride = width * channels;
 
-  // First delete our header if we have one
-  if( header_size > 0 && header ){
-    delete[] header;
-    header = NULL;
-    header_size = 0;
-  }
+  // Invalidate cached header size before reusing the shared output buffer
+  header_size = 0;
 
   // Setup our destination manager
-  dest->source = output;
-  dest->source_size = tile_height*width*channels + MX;
-  dest->owns_source = false;
-  dest->pub.next_output_byte = output;
-  dest->pub.free_in_buffer = dest->source_size;
+  if( !resizeBuffer( &buffer, &buffer_size, (size_t) tile_height * width * channels + MX, 0 ) ) throw string( "JPEGCompressor :: Unable to allocate output buffer" );
+  dest->buffer = &buffer;
+  dest->buffer_size = &buffer_size;
+  dest->pub.next_output_byte = buffer;
+  dest->pub.free_in_buffer = buffer_size;
+  *output = buffer;
 
   // Reset our scanline index
   cinfo.next_scanline = 0;
@@ -274,33 +250,41 @@ unsigned int JPEGCompressor::CompressStrip( unsigned char* input, unsigned char*
   // Now write out our scanlines
   while( cinfo.next_scanline < tile_height ) {
     row[0] = &input[ cinfo.next_scanline * row_stride ];
-    jpeg_write_scanlines( &cinfo, row, 1 );
+    if( jpeg_write_scanlines( &cinfo, row, 1 ) == 0 ) break;
   }
 
+  // Growth in empty_output_buffer() may have moved the buffer
+  *output = buffer;
+
   // Return the number of bytes written
-  return (dest->source_size - dest->pub.free_in_buffer);
+  return (buffer_size - dest->pub.free_in_buffer);
 
 }
 
 
 
 
-unsigned int JPEGCompressor::Finish( unsigned char* output )
+unsigned int JPEGCompressor::Finish( unsigned char** output )
 {
+  // Invalidate any header slice if Finish() is called without CompressStrip()
+  header_size = 0;
+
   // Reset pointers
-  dest->source = output;
-  dest->owns_source = false;
-  dest->pub.next_output_byte = dest->source;
-  dest->pub.free_in_buffer = dest->source_size;
+  dest->buffer = &buffer;
+  dest->buffer_size = &buffer_size;
+  dest->pub.next_output_byte = buffer;
+  dest->pub.free_in_buffer = buffer_size;
+  *output = buffer;
 
   // Need to set the scanline to the end for jpeg_finish_compress() to work
   cinfo.next_scanline = dest->strip_height;
 
   // Terminate the compression
   jpeg_finish_compress( &cinfo );
+  *output = buffer;
 
   // Calculate size of final data to be written before destroying our compression structures
-  uint32_t dataLength = dest->source_size - dest->pub.free_in_buffer;
+  uint32_t dataLength = buffer_size - dest->pub.free_in_buffer;
 
   // Destroy our compression structure
   jpeg_destroy_compress( &cinfo );
@@ -357,9 +341,10 @@ unsigned int JPEGCompressor::Compress( RawTile& rawtile )
   // Allocate enough memory for our compressed output data
   // - compressed images at overly high quality factors can be larger than raw data
   unsigned long output_size = (unsigned long)( (uint64_t)width * height * channels *1.5 ) + metadata_size;
-  dest->source = new unsigned char[output_size]; // Add some extra buffering
-  dest->source_size = output_size;
-  dest->owns_source = true;
+  header_size = 0;
+  if( !resizeBuffer( &buffer, &buffer_size, output_size, 0 ) ) throw string( "JPEGCompressor :: Unable to allocate output buffer" );
+  dest->buffer = &buffer;
+  dest->buffer_size = &buffer_size;
 
   // Set image information
   cinfo.image_width = width;
@@ -398,7 +383,7 @@ unsigned int JPEGCompressor::Compress( RawTile& rawtile )
   int row_stride = width * channels;
   while( cinfo.next_scanline < cinfo.image_height ){
     row[0] = &data[ cinfo.next_scanline * row_stride ];
-    jpeg_write_scanlines( &cinfo, row, 1 );
+    if( jpeg_write_scanlines( &cinfo, row, 1 ) == 0 ) break;
   }
 
   // Tidy up, get the compressed data size and de-allocate memory
@@ -418,10 +403,7 @@ unsigned int JPEGCompressor::Compress( RawTile& rawtile )
   }
   
   // Copy memory back to the tile
-  memcpy( rawtile.data, dest->source, dataLength );
-  delete[] dest->source;
-  dest->source = NULL;
-  dest->owns_source = false;
+  memcpy( rawtile.data, buffer, dataLength );
   jpeg_destroy_compress( &cinfo );
 
 

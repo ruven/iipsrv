@@ -22,6 +22,7 @@
 #include "TIFFCompressor.h"
 #include "EXIF.h"
 
+#include <algorithm>
 #include <limits>
 
 
@@ -42,12 +43,22 @@ extern "C" {
   static tsize_t _write( thandle_t handle, tdata_t buf, tsize_t length ){
 
     tiff_mem *memtif = (tiff_mem *) handle;
-    
+
+    // Reject negative or empty writes before computing buffer positions
+    if( length <= 0 ) return 0;
+
+    // Guard against overflow when computing the end position
+    const toff_t needed = memtif->current + (toff_t) length;
+    if( needed < memtif->current ) return 0;
+
     // Re-allocate extra memory if we don't have enough space
-    if( (memtif->current + length) > memtif->capacity ){
-      memtif->capacity = memtif->capacity + length;
-      memtif->buffer = (unsigned char*) realloc( memtif->buffer, memtif->capacity );
-      if( memtif->buffer == NULL ) return 0;
+    if( needed > memtif->capacity ){
+      const toff_t new_capacity = memtif->capacity + (toff_t) length;
+      if( new_capacity < memtif->capacity || new_capacity < needed ) return 0;
+      unsigned char* new_buffer = (unsigned char*) realloc( memtif->buffer, new_capacity );
+      if( new_buffer == NULL ) return 0;
+      memtif->buffer = new_buffer;
+      memtif->capacity = new_capacity;
     }
 
     // Copy across and update our position
@@ -216,9 +227,7 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
   dest.current = 0;
   dest.end = 0;
 
-  // Calculate buffer size necessary - add 4K for TIFF and metadata overhead.
-  // Use 64 bit arithmetic as the raw image size can exceed 4GB. Sample size
-  // is the encoded depth (the bpc override, or the tile's depth if unset).
+  // Calculate necessary buffer size (using 64 bit arithmetic): add 4K for TIFF and metadata overhead.
   const uint64_t row_bytes = (uint64_t) rawtile.width * rawtile.channels * ((bpc ? bpc : rawtile.bpc) / 8);
   dest.capacity = (toff_t)( row_bytes * strip_height ) + icc.size() + xmp.size() + exif.size() + 4096;
 
@@ -235,6 +244,7 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
 			 _size,
 			 _map,
 			 _unmap );
+  if( !tiff ) throw string( "TIFFCompressor :: Unable to open TIFF client" );
 
   // Setup encoding configuration
   configure( rawtile );
@@ -268,13 +278,17 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
     // Make sure we don't run beyond our buffer size
     if( index + nbytes > dest.capacity ){
       TIFFClose( tiff );
+      tiff = NULL;
       free( dest.buffer );  // Free our memory buffer
+      dest.buffer = NULL;
       throw string( "TIFFCompressor :: Insufficient memory allocated to buffer for TIFFWriteEncodedStrip()" );
     }
 
     if( TIFFWriteEncodedStrip( tiff, n, (tdata_t) &((unsigned char*)rawtile.data)[index], (tmsize_t) nbytes ) != (tmsize_t) nbytes ){
       TIFFClose( tiff );
+      tiff = NULL;
       free( dest.buffer );  // Free our memory buffer
+      dest.buffer = NULL;
       throw string( "TIFFCompressor :: TIFFWriteEncodedStrip() error" );
     }
     index += nbytes;
@@ -282,46 +296,49 @@ void TIFFCompressor::InitCompression( const RawTile &rawtile, unsigned int strip
 
   // Encoding has fully finished, so close
   TIFFClose( tiff );
+  tiff = NULL;
 
   height = rawtile.height;
   current_chunk = 0;
+  chunk_size = 0;
 }
 
 
 
-unsigned int TIFFCompressor::CompressStrip( unsigned char *source, unsigned char *output,
+unsigned int TIFFCompressor::CompressStrip( unsigned char *source, unsigned char **output,
                                             unsigned int tile_height )
 {
+  if( height == 0 ) throw string( "TIFFCompressor :: Invalid zero-height tile" );
+
   // Initialize our chunk size only once at the start of the sequence
-  if( current_chunk == 0 ) chunk_size = (unsigned int)( dest.end*tile_height/height );
-
-  // Make sure we don't over-run our allocated memory
-  if( (current_chunk + chunk_size) > (dest.end - 1) ) chunk_size = dest.end - current_chunk;
-
-  // Copy our chunk of data to the given output buffer
-  if( chunk_size > 0 ){
-    unsigned char* data = (unsigned char*) dest.buffer;
-    memcpy( output, &data[current_chunk], chunk_size );
-    current_chunk += chunk_size;
+  if( current_chunk == 0 ){
+    const uint64_t desired = ( (uint64_t) dest.end * tile_height ) / height;
+    chunk_size = (unsigned int) std::min<uint64_t>( desired, std::numeric_limits<unsigned int>::max() );
   }
+
+  // Clamp to the bytes remaining without subtracting from a zero length.
+  if( current_chunk >= dest.end ) chunk_size = 0;
+  else if( chunk_size > dest.end - current_chunk ) chunk_size = (unsigned int)( dest.end - current_chunk );
+
+  *output = chunk_size ? dest.buffer + current_chunk : NULL;
+  current_chunk += chunk_size;
 
   return chunk_size;
 }
 
 
 
-unsigned int TIFFCompressor::Finish( unsigned char *output )
+unsigned int TIFFCompressor::Finish( unsigned char **output )
 {
+  *output = NULL;
+
   // Output any remaining bytes
   if( current_chunk < dest.end ){
-    unsigned char* data = (unsigned char*) dest.buffer;
     chunk_size = dest.end - current_chunk;
-    memcpy( output, &data[current_chunk], chunk_size );
+    *output = dest.buffer + current_chunk;
+    current_chunk += chunk_size;
   }
   else chunk_size = 0;
-
-  // Free our memory buffer
-  free( dest.buffer );
 
   return chunk_size;
 }
@@ -330,7 +347,7 @@ unsigned int TIFFCompressor::Finish( unsigned char *output )
 
 unsigned int TIFFCompressor::Compress( RawTile& rawtile )
 {
-  // Estimate our size
+  // Initialize dest counters to zero
   dest.current = 0;
   dest.end = 0;
 
@@ -353,6 +370,7 @@ unsigned int TIFFCompressor::Compress( RawTile& rawtile )
 			 _size,
 			 _map,
 			 _unmap );
+  if( !tiff ) throw string( "TIFFCompressor :: Unable to open TIFF client" );
 
   // Setup encoding configuration
   configure( rawtile );
@@ -372,16 +390,20 @@ unsigned int TIFFCompressor::Compress( RawTile& rawtile )
   // Write entire tile as a single TIFF "strip"
   if( TIFFWriteEncodedStrip( tiff, 0, (tdata_t) rawtile.data, (tmsize_t) data_bytes ) != (tmsize_t) data_bytes ){
     TIFFClose( tiff );
+    tiff = NULL;
     free( dest.buffer );
+    dest.buffer = NULL;
     throw string( "TIFFCompressor :: TIFFWriteEncodedStrip() error" );
   }
 
   // Finish up and close image
   TIFFClose( tiff );
+  tiff = NULL;
 
   // RawTile sizes are 32 bit, so refuse to silently truncate an oversized encoding
   if( dest.end > std::numeric_limits<uint32_t>::max() ){
     free( dest.buffer );
+    dest.buffer = NULL;
     throw string( "TIFFCompressor :: Encoded TIFF exceeds maximum tile size" );
   }
 
@@ -397,6 +419,7 @@ unsigned int TIFFCompressor::Compress( RawTile& rawtile )
 
   // Free our memory buffer
   free( dest.buffer );
+  dest.buffer = NULL;
 
   // Update data size, encoding type and compression level
   rawtile.dataLength = len;

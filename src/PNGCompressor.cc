@@ -19,6 +19,7 @@
 
 
 #include "PNGCompressor.h"
+#include <cstdint>
 
 using namespace std;
 
@@ -56,16 +57,21 @@ static void png_write_data( png_structp png_ptr, png_bytep buffer, png_size_t le
 {
   png_destination_ptr dest = (png_destination_ptr)( png_get_io_ptr(png_ptr) );
 
-  if( dest->written + length > dest->output_size ){
-    unsigned int new_size = dest->output_size * 2;
-    unsigned char *output = new unsigned char[new_size];
-    memcpy( output, dest->output, dest->output_size );
-    delete[] dest->output;
-    dest->output = output;
-    dest->output_size = new_size;
+  if( length > std::numeric_limits<size_t>::max() - dest->written ){
+    png_destroy_write_struct( &(dest->png_ptr), &(dest->info_ptr) );
+    throw string( "PNGCompressor :: png_write_data: buffer size overflow" );
   }
 
-  if( !memcpy( &(dest->output[dest->written]), buffer, length ) ){
+  const size_t needed = dest->written + length;
+  if( needed > *dest->buffer_size ){
+    if( !Compressor::resizeBuffer( dest->buffer, dest->buffer_size,
+                                   needed, dest->written ) ){
+      png_destroy_write_struct( &(dest->png_ptr), &(dest->info_ptr) );
+      throw string( "PNGCompressor :: png_write_data: error resizing buffer" );
+    }
+  }
+
+  if( !memcpy( &((*dest->buffer)[dest->written]), buffer, length ) ){
     png_destroy_write_struct( &(dest->png_ptr), &(dest->info_ptr) );
     throw string( "PNGCompressor :: png_write_data: error writing to buffer");
   }
@@ -114,9 +120,10 @@ void PNGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip_
  
   // Allocate enough memory for our header and metadata
   unsigned long output_size = metadata_size + MX;
-  header = new unsigned char[output_size];
-  dest.output = header;
-  dest.output_size = output_size;     
+  header_size = 0;
+  if( !resizeBuffer( &buffer, &buffer_size, output_size, 0 ) ) throw string( "PNGCompressor :: Unable to allocate output buffer" );
+  dest.buffer = &buffer;
+  dest.buffer_size = &buffer_size;
   dest.written = 0;
   dest.bytes_per_pixel = rawtile.bpc/8;
 
@@ -126,6 +133,11 @@ void PNGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip_
     throw string( "PNGCompressor:: only 1-4 channels are supported" );
   }
 
+
+  // Free any leftover PNG structures if a previous request threw before Finish()
+  if( dest.png_ptr ){
+    png_destroy_write_struct( &(dest.png_ptr), &(dest.info_ptr) );
+  }
 
   // Create PNG write structure
   dest.png_ptr = png_create_write_struct( PNG_LIBPNG_VER_STRING, NULL,
@@ -176,48 +188,55 @@ void PNGCompressor::InitCompression( const RawTile& rawtile, unsigned int strip_
   }
 
 
-  // Deterine header size
-  header_size = dest.written;
+  // Encoded PNG header data stays at the start of the shared buffer until CompressStrip()
+  header_size = (unsigned int) dest.written;
 
 }
 
 
 
-unsigned int PNGCompressor::CompressStrip( unsigned char* input, unsigned char* output, unsigned int strip_height )
+unsigned int PNGCompressor::CompressStrip( unsigned char* input, unsigned char** output, unsigned int strip_height )
 {
-  // First delete our header if we have one
-  if( header_size > 0 && header ){
-    delete[] header;
-    header = NULL;
-    header_size = 0;
-  }
-
-
   // Take into account extra bytes needed for 16bit images
   png_uint_32 ulRowBytes = width * channels * dest.bytes_per_pixel;
 
+  // Invalidate cached header size before reusing the shared output buffer
+  header_size = 0;
+
   // Set up our buffer management
-  dest.output = output;
-  dest.output_size = strip_height*width*channels*dest.bytes_per_pixel + MX;
+  if( !resizeBuffer( &buffer, &buffer_size,
+                     (size_t)strip_height*width*channels*dest.bytes_per_pixel + MX, 0 ) ){
+    if( dest.png_ptr ) png_destroy_write_struct( &(dest.png_ptr), &(dest.info_ptr) );
+    throw string( "PNGCompressor :: Unable to allocate output buffer" );
+  }
+  dest.buffer = &buffer;
+  dest.buffer_size = &buffer_size;
   dest.written = 0;
+  *output = buffer;
 
   // Compress row by row
   for( unsigned int i = 0; i < strip_height; i++ ) {
     png_write_row( dest.png_ptr, (png_byte*) &input[i*ulRowBytes] ); 
   }
 
+  // Growth in png_write_data() may have moved the buffer
+  *output = buffer;
   return dest.written;
 }
 
 
 
-unsigned int PNGCompressor::Finish( unsigned char *output )
-{  
-  dest.output = output;
+unsigned int PNGCompressor::Finish( unsigned char** output )
+{
+  // Invalidate any header slice if Finish() is called without CompressStrip()
+  header_size = 0;
+
   dest.written = 0;
+  *output = buffer;
 
   // Write any additional chunks to the PNG file 
   png_write_end( dest.png_ptr, dest.info_ptr );
+  *output = buffer;
 
   // Clean up after the write, and free any memory allocated
   png_destroy_write_struct( &(dest.png_ptr), &(dest.info_ptr) );
@@ -258,11 +277,18 @@ unsigned int PNGCompressor::Compress( RawTile& rawtile )
   // Allocate enough memory for our compressed output data - make sure there is extra buffering
   // Note that compressed images at overly high quality factors can be larger than raw data
   dest.bytes_per_pixel = rawtile.bpc/8;
-  unsigned long output_size = (unsigned long)( (unsigned long)(width*height*channels*1.5*dest.bytes_per_pixel) + metadata_size + MX);
-  dest.output = new unsigned char[output_size];
-  dest.output_size = output_size;
+  size_t output_size = (size_t)( (uint64_t)width*height*channels*dest.bytes_per_pixel*1.5 ) + metadata_size + MX;
+  header_size = 0;
+  if( !resizeBuffer( &buffer, &buffer_size, output_size, 0 ) ) throw string( "PNGCompressor :: Unable to allocate output buffer" );
+  dest.buffer = &buffer;
+  dest.buffer_size = &buffer_size;
   dest.written = 0;
 
+
+  // Free any leftover PNG structures if a previous request threw before Finish()
+  if( dest.png_ptr ){
+    png_destroy_write_struct( &(dest.png_ptr), &(dest.info_ptr) );
+  }
 
   // Create PNG write structure
   dest.png_ptr = png_create_write_struct( PNG_LIBPNG_VER_STRING, NULL,
@@ -339,8 +365,7 @@ unsigned int PNGCompressor::Compress( RawTile& rawtile )
   }
 
   rawtile.dataLength = dest.written;
-  memcpy( rawtile.data, dest.output, rawtile.dataLength );
-  delete[] dest.output;
+  memcpy( rawtile.data, buffer, rawtile.dataLength );
 
   // Set the tile compression type
   rawtile.compressionType = ImageEncoding::PNG;

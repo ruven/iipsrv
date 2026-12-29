@@ -667,31 +667,21 @@ void CVT::send( Session* session ){
   }
 
 
-  // Send out the data per strip of fixed height.
-  // Allocate enough memory for this plus an extra 64k for instances where compressed
-  // data is greater than uncompressed
+  // Send out the data per strip of fixed height
   unsigned int strip_height = 128;
-  unsigned int channels = complete_image.channels;
 
 
-  // AVIF and WebP compress the whole image in InitCompression() and triplicate
-  // monochrome data to 3 channels on their private copy, so the caller's tile
-  // still reports 1 channel while the streamed chunks hold 3-channel data.
-  // Both codecs' CompressStrip() ignore the source pointer, so only the buffer
-  // sizing is affected here.
-  ImageEncoding encoding = compressor->getImageEncoding();
-  if( channels == 1 && (encoding == ImageEncoding::AVIF || encoding == ImageEncoding::WEBP) ) channels = 3;
-
-  // Allocate buffer for a single strip
   unsigned int bytes_per_sample = (complete_image.bpc + 7) / 8;
-  unsigned char* output = new unsigned char[(uint64_t) complete_image.width*channels*strip_height*bytes_per_sample+65536];
+
+  // The compressor owns the output buffer and hands back its address for each strip
+  unsigned char* output = NULL;
 
   int strips = (resampled_height/strip_height) + (resampled_height%strip_height == 0 ? 0 : 1);
 
   for( int n=0; n<strips; n++ ){
 
     // Get the starting index for this strip of data
-    unsigned char* input = &((unsigned char*)complete_image.data)[(uint64_t) n*strip_height*complete_image.width*channels*bytes_per_sample];
+    unsigned char* input = &((unsigned char*)complete_image.data)[(uint64_t) n*strip_height*complete_image.width*complete_image.channels*bytes_per_sample];
 
     // The last strip may have a different height
     if( (n==strips-1) && (resampled_height%strip_height!=0) ) strip_height = resampled_height % strip_height;
@@ -701,7 +691,7 @@ void CVT::send( Session* session ){
     }
 
     // Compress the strip
-    len = compressor->CompressStrip( input, output, strip_height );
+    len = compressor->CompressStrip( input, &output, strip_height );
 
     if( session->loglevel >= 3 ){
       *(session->logfile) << "CVT :: Compressed data strip length is " << len << endl;
@@ -724,17 +714,13 @@ void CVT::send( Session* session ){
   }
 
   // Finish off the image compression
-  len = compressor->Finish( output );
+  len = compressor->Finish( &output );
 
   if( session->out->putStr( (const char*) output, len ) != len ){
     if( session->loglevel >= 1 ){
       *(session->logfile) << "CVT :: Error writing output" << endl;
     }
   }
-
-  // Delete our output buffer
-  delete[] output;
-
 
   if( session->out->flush()  == -1 ) {
     if( session->loglevel >= 1 ){

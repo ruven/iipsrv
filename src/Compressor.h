@@ -25,12 +25,22 @@
 
 #include "RawTile.h"
 #include <map>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <new>
 
 
 /// Base class for IIP output images
 class Compressor {
 
  protected:
+
+  /// Reusable buffer for streamed output (owned by the compressor)
+  unsigned char *buffer;
+
+  /// Allocated size of the output buffer
+  std::size_t buffer_size;
 
   /// Quality or compression level for all image types
   int Q;
@@ -45,10 +55,7 @@ class Compressor {
    */
   unsigned int bpc;
 
-  /// Pointer to the header data for the output image
-  unsigned char *header;
-
-  /// Size of the header data
+  /// Size of the header data stored at the start of `buffer`
   unsigned int header_size;
 
   /// Physical resolution units: 0 for unknown, 1 for dots/inch or 2 for dots/cm
@@ -99,13 +106,44 @@ class Compressor {
 
  public:
 
+  /// Resize an owned output buffer to hold at least 'needed' bytes
+  /** Geometric growth; copies only 'preserve' initialized bytes.
+      Returns false on allocation failure rather than throwing, so this is safe to call from C callbacks.
+      @param buffer pointer to the buffer pointer to resize
+      @param size pointer to the allocated size
+      @param needed minimum required size in bytes
+      @param preserve number of initialized bytes to retain
+      @return true if the buffer can hold 'needed' bytes
+  */
+  static bool resizeBuffer( unsigned char** buffer, std::size_t* size, std::size_t needed, std::size_t preserve ) {
+    if( preserve > *size ) return false;
+    if( *size >= needed ) return true;
+    std::size_t new_size = *size ? *size : 65536;
+    while( new_size < needed ){
+      if( new_size > std::numeric_limits<std::size_t>::max()/2 ){
+        new_size = needed;
+        break;
+      }
+      new_size *= 2;
+    }
+    unsigned char* p = new(std::nothrow) unsigned char[new_size];
+    if( p == NULL ) return false;
+    if( *buffer && preserve ) memcpy( p, *buffer, preserve );
+    delete[] *buffer;
+    *buffer = p;
+    *size = new_size;
+    return true;
+  }
+
+
   /// Constructor
   /** @param compressionLevel default compression level for codec */
   Compressor( int compressionLevel ) :
+    buffer( NULL ),
+    buffer_size( 0 ),
     Q( compressionLevel ),
     default_quality( true ),
     bpc( 0 ),
-    header( NULL ),
     header_size( 0 ),
     dpi_units( 0 ),
     dpi_x( 0 ),
@@ -117,7 +155,7 @@ class Compressor {
 
   /// Destructor
   virtual ~Compressor() {
-    if( header ) delete[] header;
+    if( buffer ) delete[] buffer;
   };
 
 
@@ -127,8 +165,10 @@ class Compressor {
 
 
   /// Return a pointer to the image header itself
-  /** @return binary header blob */
-  unsigned char* getHeader() { return header; };
+  /** Valid until the next CompressStrip(), Finish(), or Compress() call.
+      @return binary header blob, or NULL if no header is buffered
+  */
+  unsigned char* getHeader() { return header_size ? buffer : NULL; };
 
 
   /// Get the current quality level
@@ -209,7 +249,7 @@ class Compressor {
   /// Initialise strip based compression
   /** If we are doing a strip based encoding, we need to first initialise
       with InitCompression, then compress a single strip at a time using
-      CompressStrip and finally clean up using Finish
+      CompressStrip and finally finalize the stream with Finish
       @param rawtile tile containing the image to be compressed
       @param strip_height pixel height of the strip we want to compress
   */
@@ -218,18 +258,18 @@ class Compressor {
 
   /// Compress a strip of image data
   /** @param s source image data
-      @param o output buffer
+      @param o receives the address of the compressor-owned output buffer
       @param tile_height pixel height of the tile we are compressing
       @return number of bytes used for strip
   */
-  virtual unsigned int CompressStrip( unsigned char* s, unsigned char* o, unsigned int tile_height ) { return 0; };
+  virtual unsigned int CompressStrip( unsigned char* s, unsigned char** o, unsigned int tile_height ) { return 0; };
 
 
-  /// Finish the strip based compression and free memory
-  /** @param output output buffer
+  /// Finish the strip based compression
+  /** @param output receives the address of the compressor-owned output buffer
       @return size of output generated in bytes
   */
-  virtual unsigned int Finish( unsigned char* output ) { return 0; };
+  virtual unsigned int Finish( unsigned char** output ) { return 0; };
 
 
   /// Compress an entire buffer of image data at once in one command

@@ -61,7 +61,7 @@ class AVIFCompressor : public Compressor {
   /// Constructor
   /** @param quality AVIF compression level (range 0-100)
    */
-  AVIFCompressor( int quality ) : Compressor(quality), encoder(NULL), avif(NULL), codec(AVIF_CODEC_CHOICE_AUTO) {};
+  AVIFCompressor( int quality ) : Compressor(quality), encoder(NULL), avif(NULL), codec(AVIF_CODEC_CHOICE_AUTO), chunk_size(0), current_chunk(0) {};
 
   /// Destructor
   ~AVIFCompressor() override {};
@@ -69,7 +69,7 @@ class AVIFCompressor : public Compressor {
 
   /// Initialize strip based compression
   /** For strip based encoding, we need to first initialize with InitCompression,
-      then compress a single strip at a time using CompressStrip and finally clean up using Finish
+      then compress a single strip at a time using CompressStrip and finally finalize the stream with Finish
       @param rawtile RawTile object containing the image to be compressed
       @param strip_height height in pixels of the strip we want to compress
    */
@@ -79,17 +79,17 @@ class AVIFCompressor : public Compressor {
   /// Compress a strip of image data
   /** @param source source image data
       @param tile_height pixel height of the tile we are compressing
-      @param output output_buffer
+      @param output receives the address of the compressor-owned output buffer
       @return size of compressed strip
    */
-  unsigned int CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ) override;
+  unsigned int CompressStrip( unsigned char* source, unsigned char** output, unsigned int tile_height ) override;
 
 
-  /// Finish the strip based compression and free memory
-  /** @param output Output buffer
+  /// Finish the strip based compression
+  /** @param output receives the address of the compressor-owned output buffer
       @return size of output generated
    */
-  unsigned int Finish( unsigned char* output ) override;
+  unsigned int Finish( unsigned char** output ) override;
 
 
   /// Compress an entire buffer of image data at once in one command

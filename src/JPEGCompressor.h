@@ -47,9 +47,8 @@ typedef struct {
 
   struct jpeg_destination_mgr pub;   ///< public fields
 
-  unsigned char* source;             ///< output data buffer pointer
-  size_t source_size;                ///< size of output buffer
-  bool owns_source;                  ///< whether source is owned and may be grown
+  unsigned char** buffer;            ///< pointer to compressor-owned output buffer
+  size_t* buffer_size;               ///< pointer to its allocated size
   size_t written;                    ///< number of bytes written to buffer
   unsigned int strip_height;         ///< used for stream-based encoding
 
@@ -110,14 +109,7 @@ class JPEGCompressor: public Compressor{
 
   /// Destructor
   ~JPEGCompressor(){
-    // Free an owned scratch/whole-tile buffer only if a throw bypassed the
-    // normal free. Never frees a borrowed strip buffer (owns_source == false).
-    if( dest->owns_source && dest->source ){
-      delete[] dest->source;
-      dest->source = NULL;
-      dest->owns_source = false;
-    }
-
+    // The output buffer is owned and freed by Compressor::~Compressor()
     // Safe if never created or already destroyed (jpeg_destroy is re-callable)
     jpeg_destroy_compress( &cinfo );
   };
@@ -148,7 +140,7 @@ class JPEGCompressor: public Compressor{
   /// Initialise strip based compression
   /** If we are doing a strip based encoding, we need to first initialise
       with InitCompression, then compress a single strip at a time using
-      CompressStrip and finally clean up using Finish
+      CompressStrip and finally finalize the stream with Finish
       @param rawtile tile containing the image to be compressed
       @param strip_height pixel height of the strip we want to compress
    */
@@ -156,16 +148,16 @@ class JPEGCompressor: public Compressor{
 
   /// Compress a strip of image data
   /** @param s source image data
-      @param o output buffer
+      @param o receives the address of the compressor-owned output buffer
       @param tile_height pixel height of the tile we are compressing
    */
-  unsigned int CompressStrip( unsigned char* s, unsigned char* o, unsigned int tile_height ) override;
+  unsigned int CompressStrip( unsigned char* s, unsigned char** o, unsigned int tile_height ) override;
 
-  /// Finish the strip based compression and free memory
-  /** @param output output buffer
+  /// Finish the strip based compression
+  /** @param output receives the address of the compressor-owned output buffer
       @return size of output generated
    */
-  unsigned int Finish( unsigned char* output ) override;
+  unsigned int Finish( unsigned char** output ) override;
 
   /// Compress an entire buffer of image data at once in one command
   /** @param t tile of image data */

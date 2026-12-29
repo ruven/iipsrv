@@ -41,8 +41,8 @@ typedef struct {
   png_structp png_ptr;               ///< png data pointer
   png_infop info_ptr;                ///< png info pointer
 
-  unsigned char* output;             ///< output buffer pointer
-  size_t output_size;                ///< size of output buffer
+  unsigned char** buffer;            ///< pointer to compressor-owned output buffer
+  size_t* buffer_size;               ///< pointer to its allocated size
   size_t written;                    ///< number of bytes written to buffer
   unsigned int strip_height;         ///< strip height: used for stream-based encoding
   unsigned int bytes_per_pixel;      ///< bytes per pixel (1 for 8 bit and 2 for 16 bit images)
@@ -94,8 +94,9 @@ class PNGCompressor : public Compressor {
     dest.png_ptr = NULL;
     dest.info_ptr = NULL;
 
-    // Buffer for the data written by PNG library
-    dest.output_size = 0;
+    // Buffer for the data written by PNG library (owned by Compressor)
+    dest.buffer = &buffer;
+    dest.buffer_size = &buffer_size;
 
     width = 0;
     height = 0;
@@ -108,9 +109,17 @@ class PNGCompressor : public Compressor {
   };
 
 
+  /// Destructor
+  ~PNGCompressor() override {
+    if( dest.png_ptr ){
+      png_destroy_write_struct( &(dest.png_ptr), &(dest.info_ptr) );
+    }
+  };
+
+
   /// Initialize strip based compression
   /** For strip based encoding, we need to first initialize with InitCompression,
-      then compress a single strip at a time using CompressStrip and finally clean up using Finish
+      then compress a single strip at a time using CompressStrip and finally finalize the stream with Finish
       @param rawtile RawTile object containing the image to be compressed
       @param strip_height height in pixels of the strip we want to compress
    */
@@ -120,17 +129,17 @@ class PNGCompressor : public Compressor {
   /// Compress a strip of image data
   /** @param source source image data
       @param tile_height pixel height of the tile we are compressing
-      @param output output_buffer
+      @param output receives the address of the compressor-owned output buffer
       @return size of compressed strip
    */
-  unsigned int CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ) override;
+  unsigned int CompressStrip( unsigned char* source, unsigned char** output, unsigned int tile_height ) override;
 
 
-  /// Finish the strip based compression and free memory
-  /** @param output Output buffer
+  /// Finish the strip based compression
+  /** @param output receives the address of the compressor-owned output buffer
       @return size of output generated
    */
-  unsigned int Finish( unsigned char* output ) override;
+  unsigned int Finish( unsigned char** output ) override;
 
 
   /// Compress an entire buffer of image data at once in one command

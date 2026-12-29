@@ -343,44 +343,48 @@ void JXLCompressor::InitCompression( const RawTile& rawtile, unsigned int strip_
   tile = encode( rawtile );
 
   current_chunk = 0;
+  chunk_size = 0;
 }
 
 
 
 // JXL cannot handle line or region-based encoding, so simulate strip-based output using byte chunks
-unsigned int JXLCompressor::CompressStrip( unsigned char* source, unsigned char* output, unsigned int tile_height ){
+unsigned int JXLCompressor::CompressStrip( unsigned char* source, unsigned char** output, unsigned int tile_height ){
+
+  if( tile.height == 0 ) throw string( "JXLCompressor :: Invalid zero-height tile" );
 
   // Initialize our chunk size only once at the start of the sequence
-  if( current_chunk == 0 && tile.height > 0 ){
+  if( current_chunk == 0 ){
     chunk_size = ( ( (uint64_t) tile.dataLength * tile_height ) + (tile_height / 2) ) / tile.height;
   }
 
-  // Make sure we don't over-run our allocated memory
-  if( (current_chunk + chunk_size) > tile.dataLength ) chunk_size = tile.dataLength - current_chunk;
+  // Clamp to the bytes remaining without allowing the cursor to pass the end.
+  if( current_chunk >= tile.dataLength ) chunk_size = 0;
+  else if( chunk_size > tile.dataLength - current_chunk ) chunk_size = tile.dataLength - current_chunk;
 
-  // Copy our chunk of data to the given output buffer
-  if( chunk_size > 0 ){
-    unsigned char* data = (unsigned char*) tile.data;
-    memcpy( output, &data[current_chunk], chunk_size );
-    current_chunk += chunk_size;
-  }
+  unsigned char* data = (unsigned char*) tile.data;
+  *output = chunk_size ? data + current_chunk : NULL;
+  current_chunk += chunk_size;
 
   return chunk_size;
 }
 
 
 
-unsigned int JXLCompressor::Finish( unsigned char* output ){
+unsigned int JXLCompressor::Finish( unsigned char** output ){
+
+  *output = NULL;
 
   // Output any remaining bytes
   if( current_chunk < tile.dataLength ){
     unsigned char* data = (unsigned char*) tile.data;
     chunk_size = tile.dataLength - current_chunk;
-    memcpy( output, &data[current_chunk], chunk_size );
+    *output = data + current_chunk;
     current_chunk += chunk_size;
     return chunk_size;
   }
 
+  chunk_size = 0;
   return 0;
 }
 

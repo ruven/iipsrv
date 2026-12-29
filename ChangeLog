@@ -1,3 +1,9 @@
+29/12/2026:
+	- Updated output encoder classes (JPEGCompressor, PNGCompressor etc) to allocate strip
+	  buffers themselves rather than through CVT caller function simplifying memory
+	  management
+
+
 28/12/2026:
 	- Ensure data in RawTile is set to NULL even if memoryManaged is set to false and
 	  remove incorrect noexcept declaration.
