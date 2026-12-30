@@ -101,6 +101,9 @@ class IIPImage {
 
  protected:
 
+  /// Whether the image is stored in a single file
+  bool isSingleFile() const { return isFile; };
+
   /// Multi-resolution pyramid type - used currently only to distinguish TIFF types
   enum PyramidType { NORMAL, SUBIFD };
 

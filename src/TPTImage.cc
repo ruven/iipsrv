@@ -25,6 +25,7 @@
 #include "EXIF.h"
 #include "Logger.h"
 #include <cstring>
+#include <limits>
 #include <sstream>
 
 using namespace std;
@@ -442,6 +443,7 @@ void TPTImage::closeImage()
   if( tiff != NULL ){
     TIFFClose( tiff );
     tiff = NULL;
+    subifds.clear();
   }
 }
 
@@ -496,29 +498,35 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
   // Handle SubIFD-based resolution levels
   if( pyramid == SUBIFD ){
 
-    // If we have an image stack within our TIFF, change to the appropriate directory
-    if( (int)cd != x ){
-      if( !TIFFSetDirectory( tiff, x ) ){
+    // For a file sequence x selects the file, not a directory within it
+    const int parent = (isSingleFile() || !stack.empty()) ? x : 0;
+
+    // Reload our SubIFD list when changing the parent IFD
+    if( subifds.empty() || parent != (int)subifd_ifd ){
+      if( !TIFFSetDirectory( tiff, parent ) ){
+	subifds.clear();
 	ostringstream error;
-	error << "TPTImage :: TIFFSetDirectory() failed for stack " << x;
+	error << "TPTImage :: TIFFSetDirectory() failed for stack " << parent;
 	throw file_error( error.str() );
       }
-      cd = x;
-    }
-
-    // Reload our SubIFD list if necessary
-    if( subifds.empty() || x != (int)subifd_ifd ){
       loadSubIFDs();
-      subifd_ifd = cd;
+      subifd_ifd = parent;
     }
 
-    // Change to the appropriate SubIFD directory if necessary
-    if( (vipsres < (int)subifds.size()) && (subifds[vipsres] > 0) ){
-      if( !TIFFSetSubDirectory( tiff, subifds[vipsres] ) ){
-	ostringstream error;
-	error << "TPTImage :: TIFFSetSubDirectory() failed for SubIFD offset " << subifds[vipsres];
-	throw file_error( error.str() );
-      }
+    // Check that the selected image has the requested sub-resolution
+    if( vipsres > 0 && (vipsres >= (int)subifds.size() || subifds[vipsres] == 0) ){
+      ostringstream error;
+      error << "TPTImage :: Missing SubIFD for resolution " << vipsres << " in IFD " << parent;
+      throw file_error( error.str() );
+    }
+
+    // Compare offsets as directory numbers do not uniquely identify SubIFDs
+    if( !subifds.empty() && TIFFCurrentDirOffset( tiff ) != subifds[vipsres] &&
+        (vipsres == 0 ? !TIFFSetDirectory( tiff, parent ) : !TIFFSetSubDirectory( tiff, subifds[vipsres] )) ){
+      ostringstream error;
+      error << "TPTImage :: TIFF directory selection failed for offset " << subifds[vipsres];
+      subifds.clear();
+      throw file_error( error.str() );
     }
   }
   // If TIFF pyramid is a "classic" image pyramid with sub-resolutions within successive IFDs, just move to the appropriate directory
@@ -640,6 +648,16 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
 
   // Calculate maximum amount of memory required for the tile when decoded as raw pixels values
   tsize_t bytes = TIFFTileSize( tiff );
+
+
+  // Validate the decoded tile size against the geometry expected for this resolution
+  const unsigned int raw_channels = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
+  const uint64_t row_bits = (uint64_t)tile_widths[vipsres] * raw_channels * bpc;
+  const uint64_t row_bytes = ( row_bits + 7 ) / 8;
+  if( bytes <= 0 || (uint64_t)bytes > std::numeric_limits<uint32_t>::max() ||
+      row_bytes == 0 || (uint64_t)tile_heights[vipsres] > (uint64_t)bytes / row_bytes ){
+    throw file_error( "TPTImage :: Tile byte size does not match image parameters for " + getFileName( x, y ) );
+  }
 
 
   // If we are in pass-through mode, we need to know the exact number of bytes the tile
@@ -771,8 +789,7 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
     if( length == -1 ){
       throw file_error( "TPTImage :: TIFFReadEncodedTile() failed for " + getFileName( x, y ) );
     }
-    unsigned int ch = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
-    tsize_t min_bytes = (((tsize_t)tw * ch * bpc + 7) / 8) * th;
+    tsize_t min_bytes = (((tsize_t)tw * raw_channels * bpc + 7) / 8) * th;
     if( length < min_bytes ){
       throw file_error( "TPTImage :: TIFFReadEncodedTile() read too few bytes for " + getFileName( x, y ) );
     }
@@ -1035,7 +1052,7 @@ void TPTImage::loadSubIFDs()
   subifds.clear();
   if( TIFFGetField( tiff, TIFFTAG_SUBIFD, &n_subifd, &subifd ) == 1 ){
     if( n_subifd > 0 ){
-      subifds.push_back(0);
+      subifds.push_back( TIFFCurrentDirOffset( tiff ) );
       for( int n = 0; n<n_subifd; n++ ) subifds.push_back( subifd[n] );
     }
   }
