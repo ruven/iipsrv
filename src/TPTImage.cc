@@ -25,6 +25,7 @@
 #include "EXIF.h"
 #include "Logger.h"
 #include <cstring>
+#include <limits>
 #include <sstream>
 
 using namespace std;
@@ -649,6 +650,16 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
   tsize_t bytes = TIFFTileSize( tiff );
 
 
+  // Validate the decoded tile size against the geometry expected for this resolution
+  const unsigned int raw_channels = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
+  const uint64_t row_bits = (uint64_t)tile_widths[vipsres] * raw_channels * bpc;
+  const uint64_t row_bytes = row_bits / 8 + ( row_bits % 8 != 0 );
+  if( bytes <= 0 || (uint64_t)bytes > std::numeric_limits<uint32_t>::max() ||
+      row_bytes == 0 || (uint64_t)tile_heights[vipsres] > (uint64_t)bytes / row_bytes ){
+    throw file_error( "TPTImage :: Tile byte size does not match image parameters for " + getFileName( x, y ) );
+  }
+
+
   // If we are in pass-through mode, we need to know the exact number of bytes the tile
   // takes up as this may sometimes be larger than the raw data size
   if( ( requested_encoding == ImageEncoding::JPEG && compression == COMPRESSION_JPEG )
@@ -778,8 +789,7 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
     if( length == -1 ){
       throw file_error( "TPTImage :: TIFFReadEncodedTile() failed for " + getFileName( x, y ) );
     }
-    unsigned int ch = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
-    tsize_t min_bytes = (((tsize_t)tw * ch * bpc + 7) / 8) * th;
+    tsize_t min_bytes = (((tsize_t)tw * raw_channels * bpc + 7) / 8) * th;
     if( length < min_bytes ){
       throw file_error( "TPTImage :: TIFFReadEncodedTile() read too few bytes for " + getFileName( x, y ) );
     }
