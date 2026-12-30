@@ -1,6 +1,7 @@
 30/12/2026:
 	- Added extra checks in OpenJPEGImage.cc for valid data in opj_codestream_info_v2_t struct
-	  and for correct number of components
+	  and for correct number of components.
+	- Fixed pixel number calculation for color images in PFL.cc. Fix thanks to @Ionavel.
 
 
 29/12/2026:

@@ -149,7 +149,6 @@ void PFL::run( Session* session, const std::string& argument ){
     width = 1;
     height = 1;
   }
-  uint32_t length = (uint32_t) width * height;
 
 
   // Create our tilemanager object
@@ -207,7 +206,7 @@ void PFL::run( Session* session, const std::string& argument ){
     RawTile rawtile = tilemanager.getRegion( resolution, wavelength, session->view->yangle, session->view->getLayers(), x1, y1, width, height );
 
     // Loop through our pixels
-    length *= rawtile.channels;
+    const uint32_t length = (uint32_t) width * height * rawtile.channels;
     for( uint32_t j=0; j<length; j++ ){
 
       float intensity = 0.0;
