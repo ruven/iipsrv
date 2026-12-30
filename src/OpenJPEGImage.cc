@@ -38,10 +38,10 @@ extern Logger logfile;
 
 
 // Handle info, warning and error messages from OpenJPEG
+// Do not throw from here as opj_end_decompress() can also call this, and we call that from our destructor.
+// The return values of the OpenJPEG functions are checked instead
 static void error_callback( const char* msg, void* ){
-  stringstream ss;
-  ss << "OpenJPEG error :: " << msg;
-  throw file_error( ss.str() );
+  if( IIPImage::logging ) logfile << "OpenJPEG error :: " << msg << endl;
 }
 
 #ifdef OPENJPEG_DEBUG
