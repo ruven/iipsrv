@@ -653,7 +653,7 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
   // Validate the decoded tile size against the geometry expected for this resolution
   const unsigned int raw_channels = (planar == PLANARCONFIG_SEPARATE) ? 1 : channels;
   const uint64_t row_bits = (uint64_t)tile_widths[vipsres] * raw_channels * bpc;
-  const uint64_t row_bytes = row_bits / 8 + ( row_bits % 8 != 0 );
+  const uint64_t row_bytes = ( row_bits + 7 ) / 8;
   if( bytes <= 0 || (uint64_t)bytes > std::numeric_limits<uint32_t>::max() ||
       row_bytes == 0 || (uint64_t)tile_heights[vipsres] > (uint64_t)bytes / row_bytes ){
     throw file_error( "TPTImage :: Tile byte size does not match image parameters for " + getFileName( x, y ) );
