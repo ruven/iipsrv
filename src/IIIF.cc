@@ -479,8 +479,9 @@ void IIIF::run( Session* session, const string& src )
       bool confined = false;
 
       // Calculate the width and height of our region at full resolution
-      requested_width = region[2] * width;   // view->getViewWidth not trustworthy yet (no resolution set)
-      requested_height = region[3] * height;
+      // Round rather than truncate as our floating point ratios may be slightly smaller than the exact value
+      requested_width = round( region[2] * width );   // view->getViewWidth not trustworthy yet (no resolution set)
+      requested_height = round( region[3] * height );
 
       // Calculate ratio - use region float array directly to avoid rounding errors
       float ratio = (region[2] * width) / (region[3] * height);
