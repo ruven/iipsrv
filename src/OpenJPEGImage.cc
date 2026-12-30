@@ -149,8 +149,21 @@ void OpenJPEGImage::loadImageInfo( int seq, int ang )
   timer.start();
 #endif
 
+  // Make sure OpenJPEG returned a valid image with at least one component.
+  // opj_copy_image_header() can leave numcomps 0 and comps NULL on allocation failure.
+  if( !_image || _image->numcomps == 0 || !_image->comps ){
+    throw file_error( "OpenJPEG :: loadImageInfo() :: image has no valid components" );
+  }
+
   // Get info structure
   opj_codestream_info_v2_t* cst_info = opj_get_cstr_info( _codec );
+  if( !cst_info ){
+    throw file_error( "OpenJPEG :: loadImageInfo() :: opj_get_cstr_info() failed" );
+  }
+  if( cst_info->nbcomps == 0 || !cst_info->m_default_tile_info.tccp_info ){
+    opj_destroy_cstr_info( &cst_info );
+    throw file_error( "OpenJPEG :: loadImageInfo() :: no component info available" );
+  }
   numResolutions = cst_info->m_default_tile_info.tccp_info[0].numresolutions;
   quality_layers = cst_info->m_default_tile_info.numlayers;
 
@@ -481,6 +494,13 @@ size_t OpenJPEGImage::process( unsigned int res, int layers, int xoffset, int yo
   // Perform decoding
   if( !opj_decode( _codec, _stream, _image ) ){
     throw file_error( "OpenJPEG :: process() :: opj_decode() failed" );
+  }
+
+  // JPEG2000 component mapping (e.g. palette/cmap) can replace the component array during
+  // decoding and reduce the component count below the channel count used to allocate the
+  // output tile buffer. Ensure all expected components still exist before indexing
+  if( !_image->comps || _image->numcomps < channels ){
+    throw file_error( "OpenJPEG :: process() :: decoded image has fewer components than expected" );
   }
 
   // Extract any ICC profile - unfortunately, can only get ICC profile after decoding

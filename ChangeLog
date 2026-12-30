@@ -1,3 +1,8 @@
+30/12/2026:
+	- Added extra checks in OpenJPEGImage.cc for valid data in opj_codestream_info_v2_t struct
+	  and for correct number of components
+
+
 29/12/2026:
 	- Updated output encoder classes (JPEGCompressor, PNGCompressor etc) to allocate strip
 	  buffers themselves rather than through CVT caller function simplifying memory

@@ -73,7 +73,8 @@ class OpenJPEGImage : public IIPImage {
   /// Copy Constructor
   /** @param image OpenJPEG object
    */
-  OpenJPEGImage( const OpenJPEGImage& image ): IIPImage( image ) {};
+  OpenJPEGImage( const OpenJPEGImage& image ):
+    IIPImage( image ), _stream( NULL ), _codec( NULL ), _image( NULL ) {};
 
 
   /// Copy Constructor
