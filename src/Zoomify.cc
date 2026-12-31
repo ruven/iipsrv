@@ -81,7 +81,7 @@ void Zoomify::run( Session* session, const std::string& argument ){
   for( n=0; n<numResolutions; n++ ){
     int width = (*session->image)->image_widths[n];
     int height = (*session->image)->image_heights[n];
-    if( width < tw && height < tw ){
+    if( width <= tw && height <= tw ){
       discard++;
     } else {
       ntiles += (int) ceil( (double)width/tw ) * (int) ceil( (double)height/tw );
