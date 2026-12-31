@@ -142,35 +142,6 @@ void CVT::send( Session* session ){
   }
 
 
-#ifndef DEBUG
-
-  // Define our separator depending on the OS
-#ifdef WIN32
-  const string separator = "\\";
-#else
-  const string separator = "/";
-#endif
-
-  // Get our image file name and strip of the directory path and any suffix
-  string filename = (*session->image)->getImagePath();
-  int pos = filename.rfind(separator)+1;
-
-  // Add output size to name and change suffix to match requested format
-  ostringstream basename;
-  basename << filename.substr( pos, filename.rfind(".")-pos ) << "_" << resampled_width << "x" << resampled_height << "." << compressor->getSuffix();
-
-  // Set our content disposition type: use "attachment" for POST requests which will make browser download rather than display image
-  session->response->setContentDisposition( basename.str(), ((session->headers["REQUEST_METHOD"]=="POST")?"attachment":"inline") );
-  string header = session->response->createHTTPHeader( compressor->getMimeType(), (*session->image)->getTimestamp() );
-
-  if( session->out->putS( header.c_str() ) == -1 ){
-    if( session->loglevel >= 1 ){
-      *(session->logfile) << "CVT :: Error writing HTTP header" << endl;
-    }
-  }
-#endif
-
-
   // Set up our TileManager object
   TileManager tilemanager( session->tileCache, *session->image, compressor, session->logfile, session->loglevel );
 
@@ -483,6 +454,21 @@ void CVT::send( Session* session ){
       *(session->logfile) << "CVT :: Resizing using " << interpolation_type << " interpolation in "
 			  << function_timer.getTime() << " microseconds" << endl;
     }
+
+    // The resize functions return without any change on failure, so fall back to the existing image size
+    // and make sure all subsequent steps use these existing dimensions
+    if( complete_image.width != resampled_width || complete_image.height != resampled_height ){
+      if( session->loglevel >= 1 ){
+	*(session->logfile) << "CVT :: Unable to resize image to " << resampled_width << "x" << resampled_height
+			    << ". Retained size " << complete_image.width << "x" << complete_image.height << endl;
+      }
+      resampled_width = complete_image.width;
+      resampled_height = complete_image.height;
+
+      // The response no longer matches the requested dimensions
+      session->response->setCacheControl( "no-store" );
+      session->response->setCachability( false );
+    }
   }
 
 
@@ -661,12 +647,43 @@ void CVT::send( Session* session ){
   compressor->InitCompression( complete_image, resampled_height );
 
 
+  // Send our HTTP header
+#ifndef DEBUG
+  // Define our separator depending on the OS
+#ifdef WIN32
+  const string separator = "\\";
+#else
+  const string separator = "/";
+#endif
+
+  // Get our image file name and strip of the directory path and any suffix
+  string filename = (*session->image)->getImagePath();
+  int pos = filename.rfind(separator)+1;
+
+  // Add output size to name and change suffix to match requested format
+  ostringstream basename;
+  basename << filename.substr( pos, filename.rfind(".")-pos ) << "_" << resampled_width << "x" << resampled_height << "." << compressor->getSuffix();
+
+  // Set our content disposition type: use "attachment" for POST requests which will make browser download rather than display image
+  session->response->setContentDisposition( basename.str(), ((session->headers["REQUEST_METHOD"]=="POST")?"attachment":"inline") );
+
+  // Send the HTTP header only once the image has been processed and the compressor initialized successfully
+  string header = session->response->createHTTPHeader( compressor->getMimeType(), (*session->image)->getTimestamp() );
+
+  if( session->out->putS( header.c_str() ) == -1 ){
+    if( session->loglevel >= 1 ){
+      *(session->logfile) << "CVT :: Error writing HTTP header" << endl;
+    }
+  }
+#endif
+
+
   // Get compressed header size
   len = compressor->getHeaderSize();
 
   if( session->out->putStr( (const char*) compressor->getHeader(), len ) != len ){
     if( session->loglevel >= 1 ){
-      *(session->logfile) << "CVT :: Error writing header" << endl;
+      *(session->logfile) << "CVT :: Error writing image header" << endl;
     }
   }
 

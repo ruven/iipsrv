@@ -1,3 +1,8 @@
+31/12/2026:
+	- Ensure image dimensions used for encoding within CVT.cc match those within image itself
+	  as a failed resize returns the image buffer at it's original size
+
+
 30/12/2026:
 	- Added extra checks in OpenJPEGImage.cc for valid data in opj_codestream_info_v2_t struct
 	  and for correct number of components.
