@@ -217,13 +217,27 @@ class RawTile {
   /// Allocate memory for the tile
   /** @param size size in bytes to allocate
    */
-  void allocate( uint32_t size = 0 ) {
-
-    if( size == 0 ) size = (uint32_t)( (uint64_t) width * height * channels * (bpc < 8 ? 1 : bpc / 8) );
+  void allocate( uint64_t size = 0 ) {
 
     // Round up to a whole number of storage elements: encoded data are byte
     // streams of arbitrary length, so size/2 for 16 bit may truncate and under allocate
     const uint32_t unit = ( bpc / 8 > 0 ) ? (uint32_t)( bpc / 8 ) : 1;
+
+    // The rounded-up allocation must also fit within the uint32_t capacity field
+    const uint64_t max_size = (uint64_t)UINT32_MAX - ( unit - 1 );
+
+    if( size == 0 ){
+      // Reject invalid geometry before converting negative values or overflowing
+      if( width == 0 || height == 0 || channels <= 0 || bpc == 0 ) throw std::string("RawTile :: Invalid image geometry");
+
+      const uint64_t pixels = (uint64_t) width * height;
+      if( pixels > max_size / (uint64_t)channels / unit ) throw std::string("RawTile :: Pixel size too large");
+
+      size = pixels * (uint64_t)channels * unit;
+    }
+
+    if( size > max_size ) throw std::string("RawTile :: Requested allocation size exceeds 32-bit limit");
+
     const uint32_t count = (uint32_t)( ( (uint64_t)size + unit - 1 ) / unit );
 
     switch( bpc ){
@@ -276,21 +290,23 @@ class RawTile {
    */
   void crop( const unsigned int w, const unsigned int h ) {
 
+    if( !valid() || w == 0 || h == 0 || w > width || h > height ) return;
+
+    const uint64_t len = (uint64_t)w * h * channels * (bpc/8);
+    const uint64_t dlen = (uint64_t)w * channels * (bpc/8);
+    const uint64_t slen = (uint64_t)width * channels * (bpc/8);
+
     // Keep track of original data buffer and whether we manage it
     void* buffer = data;
     bool mm = memoryManaged;
 
     // Create a new buffer with the new size
-    uint32_t len = (uint32_t) w * h * channels * (bpc/8);
     allocate( len );
 
     unsigned char* src_ptr = (unsigned char*) buffer;
     unsigned char* dst_ptr = (unsigned char*) data;
 
     // Copy one entire scanline at a time
-    uint32_t dlen = (uint32_t) w * channels * (bpc/8);
-    uint32_t slen = (uint32_t) width * channels * (bpc/8);
-
     for( unsigned int i=0; i<h; i++ ){
       memcpy( dst_ptr, src_ptr, dlen );
       dst_ptr += dlen;
@@ -301,8 +317,8 @@ class RawTile {
     if( mm ) deallocate( buffer );
 
     // Set the new tile dimensions and data storage size
-    capacity = len;   // Need to set this manually as deallocate sets this to zero
-    dataLength = len;
+    capacity = (uint32_t) len;   // Need to set this manually as deallocate sets this to zero
+    dataLength = (uint32_t) len;
     width = w;
     height = h;
   };

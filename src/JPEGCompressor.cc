@@ -18,7 +18,6 @@
 */
 
 
-#include <new>
 #include <cmath>
 #include <limits>
 #include "JPEGCompressor.h"

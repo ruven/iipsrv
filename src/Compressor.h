@@ -116,8 +116,13 @@ class Compressor {
       @return true if the buffer can hold 'needed' bytes
   */
   static bool resizeBuffer( unsigned char** buffer, std::size_t* size, std::size_t needed, std::size_t preserve ) {
+
     if( preserve > *size ) return false;
     if( *size >= needed ) return true;
+
+    // Reject impossibly large requests that would overflow during growth or allocation
+    if( needed > std::numeric_limits<std::size_t>::max()/2 ) return false;
+
     std::size_t new_size = *size ? *size : 65536;
     while( new_size < needed ){
       if( new_size > std::numeric_limits<std::size_t>::max()/2 ){
@@ -126,12 +131,14 @@ class Compressor {
       }
       new_size *= 2;
     }
+
     unsigned char* p = new(std::nothrow) unsigned char[new_size];
     if( p == NULL ) return false;
     if( *buffer && preserve ) memcpy( p, *buffer, preserve );
     delete[] *buffer;
     *buffer = p;
     *size = new_size;
+
     return true;
   }
 

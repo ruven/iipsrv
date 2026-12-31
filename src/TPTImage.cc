@@ -675,6 +675,10 @@ RawTile TPTImage::getTile( int x, int y, unsigned int res, int layers, unsigned 
       error << "TPTImage :: Unable to get byte count for tile " << tile;
       throw file_error( error.str() );
     }
+    // Make sure our tile contains a minimum number of bytes nor too many
+    if( bytecounts[tile] < 4 || bytecounts[tile] > std::numeric_limits<uint32_t>::max() ){
+      throw file_error( "TPTImage :: Invalid byte count for tile " + std::to_string(tile) + " in " + getFileName( x, y ) );
+    }
     bytes = bytecounts[tile];
     if( IIPImage::logging ) logfile << "TPTImage :: Byte count for compressed tile: " << bytes << endl;
   }

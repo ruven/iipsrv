@@ -1,6 +1,8 @@
 31/12/2026:
 	- Ensure image dimensions used for encoding within CVT.cc match those within image itself
 	  as a failed resize returns the image buffer at it's original size
+	- Added guards against over-sized allocation in RawTile.h's allocate() function.
+	- Ensure that the TIFF byte count for a passthrough tile is neither too small nor too large.
 
 
 30/12/2026:

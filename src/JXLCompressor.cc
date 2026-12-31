@@ -324,6 +324,10 @@ RawTile JXLCompressor::encode( const RawTile& rawtile ){
     free( temp_buffer );
     throw string( "JXLCompressor :: Out of memory allocating output buffer" );
   }
+  catch( ... ){
+    free( temp_buffer );
+    throw;
+  }
   memcpy( output.data, temp_buffer, dataLength );
   free( temp_buffer );
   output.dataLength = (uint32_t) dataLength;
