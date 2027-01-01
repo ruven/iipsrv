@@ -30,6 +30,8 @@ RUN apk add --no-cache \
 	libpng-dev \
 	libwebp-dev \
 	libavif-dev \
+	libjxl-dev \
+	eigen-dev \
 	libmemcached-dev \
 	lighttpd
 

@@ -37,7 +37,9 @@ apt-get install --no-install-recommends -y \
 	libpng-dev \
 	libwebp-dev \
 	libavif-dev \
+	libjxl-dev \
 	libmemcached-dev \
+	libeigen3-dev \
 	lighttpd
 
 # Get latest source code
