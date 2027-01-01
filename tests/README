@@ -1,0 +1,136 @@
+iipsrv Test Suite
+=================
+
+This directory contains the iipsrv test suite: a set of doctest-based (https://github.com/doctest/doctest)
+unit and functional test programs plus a CGI smoke test, integrated into the Automake
+build and run through the standard "make check" harness.
+
+
+Running the Tests
+-----------------
+
+The test programs link against the object files from the main server build in
+../src, so build iipsrv itself first (see the top-level README for build
+instructions):
+
+    ./autogen.sh
+    ./configure
+    make
+
+Then run the full suite from the top-level build directory:
+
+    make check
+
+To select an individual test:
+
+    make -C tests check TESTS=test_view
+
+Once they have been built, the test executables can also be run directly from
+this directory:
+
+    ./test_view
+
+Each run writes <test>.log and <test>.trs files plus an overall
+test-suite.log into this directory. No sample images are required: all tests
+generate their own image fixtures at run time.
+
+"make distcheck" from the top-level directory runs the same suite against the
+distributed source tarball.
+
+
+Optional Codecs
+---------------
+
+Tests for optional codecs are only built when configure has enabled the
+corresponding feature, mirroring the configure-time conditionals:
+
+    test_encoder_png      PNG output       (disable with --disable-png)
+    test_encoder_webp     WebP output      (disable with --disable-webp)
+    test_encoder_avif     AVIF output      (disable with --disable-avif)
+    test_encoder_jxl      JPEG-XL output   (disable with --disable-jxl)
+    test_reader_jp2       OpenJPEG input   (disable with --disable-openjpeg)
+
+All other tests are always built, giving 25 tests in total when every
+optional feature is enabled.
+
+
+Test Overview
+-------------
+
+    check_smoke.sh          CGI smoke test: runs iipsrv.fcgi in CGI mode with
+                            a temporary LOGFILE and checks the startup log
+    test_buffer             RawTile ownership/copy/move semantics and
+                            Compressor output buffer growth
+    test_cache              LRU tile cache insertion, eviction and staleness
+    test_sha256             SHA-256 hashing (used for memcached keys)
+    test_url                URL decoding, escaping and path sanitization
+    test_view               View sizing, resolution and region math
+    test_parameters         Task parameter command handlers (incl. BPC)
+    test_transforms         Pixel transforms across bit depths and sample
+                            types
+    test_resample           Resampling filters (nearest, bilinear, bicubic,
+                            Lanczos-2/-3)
+    test_geometry           Flip and rotation geometry
+    test_channel_transforms  Flatten, greyscale and binary conversions
+    test_watermark          Watermark stamping
+    test_inject             JPEG metadata injection into raw bitstreams
+    test_iiif               IIIF requests served in-process: info.json (v2/v3,
+                            Accept negotiation, X-IIIF-ID, extensions),
+                            regions, sizes, upscaling, rotation, qualities,
+                            formats, bit depth suffixes
+    test_deepzoom            DeepZoom .dzi descriptor and tile requests,
+                            including edge tiles and invalid levels
+    test_zoomify             Zoomify ImageProperties.xml and tile requests,
+                            including discarded levels and invalid tiles
+    test_encoder_*          Output encoders: JPEG and TIFF always built; PNG,
+                            WebP, AVIF and JPEG-XL only when enabled at
+                            configure time (see "Optional Codecs")
+    test_reader_*           Image readers: TIFF and JPEG always built;
+                            JPEG2000 only when OpenJPEG support is enabled
+
+The protocol tests drive the handlers end to end within the test process
+itself: the shared harness in test_protocol_utils.h wires up a real Session
+(compressors, caches, transforms) against a pyramid TIFF generated at run
+time and captures the response through an in-memory Writer, so no web server
+or FCGI socket is needed. Like the reader and parameter tests, they define
+the global "Logger logfile" that the task handlers expect in place of
+Main.cc.
+
+
+Adding a New Test
+-----------------
+
+Tests use the bundled doctest single-header framework in doctest/doctest.h.
+Create a test_foo.cc file:
+
+    #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+    #include <doctest/doctest.h>
+
+    #include "RawTile.h"
+
+    TEST_CASE( "the behavior under test" ){
+      REQUIRE( ... );
+    }
+
+Then register the test in Makefile.am in this directory:
+
+  * add test_foo to check_PROGRAMS (TESTS automatically picks up every
+    entry in check_PROGRAMS alongside check_smoke.sh)
+  * add a test_foo_SOURCES = test_foo.cc line
+  * add a test_foo_LDADD line listing the ../src object files the test
+    needs: single-class tests link just the objects they exercise, transform
+    tests link Transforms.o and Transforms_Resample.o, and tests that drive
+    the full server pipeline link all server objects except Main.o (see
+    SERVER_OBJFILES) plus @KAKADU_OBJS@ $(BUNDLED_FCGI_LIB)
+  * if the test shares a new helper header, add it to noinst_HEADERS
+  * wrap all of these in the matching ENABLE_X conditional for a
+    codec-specific test, so that make check still works when that codec is
+    disabled
+
+A test that links the full server objects (SERVER_OBJFILES) must define the
+global "Logger logfile" that Main.cc normally provides; see test_parameters.cc
+or the protocol tests. For in-process protocol requests, reuse the harness in
+test_protocol_utils.h.
+
+Finally re-run "./autogen.sh && ./configure" from the top-level directory and
+run "make check".

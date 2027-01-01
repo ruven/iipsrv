@@ -71,11 +71,9 @@ struct Session {
   imageCacheMapType *imageCache;
   Cache* tileCache;
 
-#ifdef DEBUG
-  FileWriter* out;
-#else
-  FCGIWriter* out;
-#endif
+  /// Output for this request. The concrete writer is provided by the caller
+  /// (FCGIWriter or FileWriter in the server, any Writer in tests).
+  Writer* out;
 
   /// Return the compressor for the current request's output format
   Compressor* getCompressor() const {

@@ -96,7 +96,7 @@ Now compile using make:
 
 The resulting executable is `iipsrv.fcgi` in the `src/` sub-directory.
 
-It's possible to perform an optional run-time test of the compiled iipsrv executable using make:
+It's possible to perform an optional run-time test of the compiled iipsrv executable as well as run a series of unit tests:
 
     make check
 
@@ -117,7 +117,7 @@ For building on Windows, Visual Studio build files are available in the `windows
 
 To install all required and optional dependencies using vcpkg:
 
-    .\vcpkg.exe install tiff openjpeg fastcgi libmemcached-awesome libpng libwebp libavif[aom] --triplet x64-windows
+    .\vcpkg.exe install tiff openjpeg fastcgi libmemcached-awesome libpng libwebp libavif[aom] libjxl eigen3 --triplet x64-windows
 
 Make these available to Visual Studio:
 
@@ -497,6 +497,21 @@ iipsrv can transcode input images in TIFF, JPEG2000 or JPEG format to JPEG, PNG,
 
 
 
+TESTING
+-------
+
+A comprehensive set of unit tests are available in the ./tests/ directory. You can compile and run the entire suite with:
+
+    make check
+
+To only run a particular test. For example, to test only the JPEG encoder `test_encoder_jpeg` run:
+
+    make -C tests check TESTS=test_encoder_jpeg
+
+See the [tests README](tests/README.md) for further details.
+
+
+
 DEBUGGING
 ---------
 Basic debugging can be carried out by simply using the server logs. Verbose logging can be obtained by increasing the VERBOSITY startup variable. Implemented levels of verbosity range from 0 (no logging) to 6 (maximum amount of logging). The pre-processor defines KAKADU_DEBUG and OPENJPEG_DEBUG can additionally be set at compile time to generate additional detailed logging from these particular decoders.
@@ -529,4 +544,4 @@ This can work in conjunction with debugging mode or together with a web server i
 Please refer to the project site https://iipimage.sourceforge.io for further details
 
 ------------------------------------------------------------------------------------
-(c) 2000-2026 Ruven Pillay <ruven@users.sourceforge.net>
+(c) 2000-2027 Ruven Pillay <ruven@users.sourceforge.net>

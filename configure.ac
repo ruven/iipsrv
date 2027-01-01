@@ -487,6 +487,7 @@ AC_SUBST(LIBS)
 # Generate Make files
 AC_CONFIG_FILES([Makefile \
 	src/Makefile \
+	tests/Makefile \
 	man/Makefile \
 	fcgi/Makefile \
 	fcgi/include/Makefile \

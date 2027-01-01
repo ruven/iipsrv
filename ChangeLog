@@ -1,3 +1,7 @@
+01/01/2027:
+	- Added test suite in tests sub-directory. Compile and run with standard `make check`
+
+
 31/12/2026:
 	- Ensure image dimensions used for encoding within CVT.cc match those within image itself
 	  as a failed resize returns the image buffer at it's original size

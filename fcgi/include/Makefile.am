@@ -1,5 +1,5 @@
 # $Id: Makefile.am,v 1.2 2001/09/24 18:03:05 skimo Exp $
-include_HEADERS =  \
+noinst_HEADERS =  \
 	fastcgi.h \
 	fcgi_stdio.h \
 	fcgiapp.h \

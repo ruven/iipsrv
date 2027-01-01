@@ -5,6 +5,6 @@ if BUNDLED_FCGI
   FCGI_SRC = fcgi
 endif
 
-SUBDIRS = $(FCGI_SRC) src man
+SUBDIRS = $(FCGI_SRC) src tests man
 
 EXTRA_DIST = fcgi doc windows docker scripts

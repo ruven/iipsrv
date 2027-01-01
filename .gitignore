@@ -20,3 +20,12 @@ libtool
 /missing
 /src/.deps/
 fcgi/libfcgi/.deps/
+
+# Test build products
+/test-driver
+/tests/.deps/
+/tests/test_*
+!/tests/test_*.cc
+!/tests/test_*.h
+/tests/*.log
+/tests/*.trs

@@ -5,5 +5,6 @@
 #
 
 SUBDIRS = libfcgi
+DIST_SUBDIRS = include libfcgi
 
-include_HEADERS = fcgi_config.h
+noinst_HEADERS = fcgi_config.h
